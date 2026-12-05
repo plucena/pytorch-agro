@@ -92,6 +92,21 @@ class ListPageTests(ImportedDataTestCase):
         self.assertNotContains(r, "<html")
         self.assertContains(r, f"<strong>{(self.test_rows['split'] == 'test').sum()}</strong>")
 
+    def test_filter_options_are_distinct(self):
+        options = self.client.get(reverse("plot_list")).context["options"]
+        expected = {
+            "cohorts": sorted(Farm.objects.values_list("cohort", flat=True).order_by().distinct()),
+            "regions": sorted(self.test_rows["region"].unique()),
+            "varieties": sorted(self.test_rows["variety"].unique()),
+            "crop_years": sorted(int(y) for y in self.test_rows["crop_year"].unique()),
+        }
+        for key, values in expected.items():
+            self.assertEqual(options[key], values, key)
+            self.assertEqual(len(options[key]), len(set(options[key])), f"{key} has repeated values")
+        html = self.client.get(reverse("plot_list")).content.decode()
+        variety = self.test_rows["variety"].iloc[0]
+        self.assertEqual(html.count(f'<option value="{variety}"'), 1)
+
     def test_search_and_hlb_bucket(self):
         ps_id = self.test_rows["ps_id"].iloc[0]
         r = self.client.get(reverse("plot_list"), {"q": ps_id})

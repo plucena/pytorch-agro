@@ -47,14 +47,19 @@ def plotly_js(request):
     return HttpResponse(_plotly_js(), content_type="application/javascript")
 
 
+def _distinct(model, field: str) -> list:
+    """Distinct values of one field. The explicit order_by replaces the model's default ordering, which
+    Django would otherwise add to SELECT DISTINCT (one value per row instead of per distinct value)."""
+    return list(model.objects.order_by(field).values_list(field, flat=True).distinct())
+
+
 def _filter_options() -> dict:
-    ps = PlotSeason.objects
     return {
         "splits": SPLITS,
-        "cohorts": sorted(Farm.objects.values_list("cohort", flat=True).distinct()),
-        "regions": sorted(Farm.objects.values_list("region", flat=True).distinct()),
-        "varieties": sorted(ps.values_list("variety", flat=True).distinct()),
-        "crop_years": sorted(ps.values_list("crop_year", flat=True).distinct()),
+        "cohorts": _distinct(Farm, "cohort"),
+        "regions": _distinct(Farm, "region"),
+        "varieties": _distinct(PlotSeason, "variety"),
+        "crop_years": _distinct(PlotSeason, "crop_year"),
         "hlb_buckets": [name for name, _, _ in HLB_BUCKETS],
         "sorts": list(SORTS),
     }
