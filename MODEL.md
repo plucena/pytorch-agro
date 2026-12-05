@@ -17,7 +17,7 @@ The limits, the objective (juice or soluble solids) and the booking lead are pro
 The models don't predict the date directly. They predict **maturation curves** for every day of the season:
 - fruit weight,
 - juice fraction,
-- Brix,
+- Brix (soluble solids in the juice, mostly sugars, measured in °Bx),
 - acidity,
 - retention (the share of fruit still on the tree).
 
@@ -38,8 +38,9 @@ The status is `feasible`, or `no_feasible_date` when no day in the window is exp
 | B0 | Calendar: median days from bloom to the best day, per variety | date | lowest bar |
 | B1 | GDD threshold: median heat units at the best day, per variety | date | simple agronomic rule |
 | B2 | Gradient boosting on season-so-far summaries | date | diagnostic (no curves, can't flag) |
-| **B3** | **Parametric curves against GDD, adjusted per plot** | curves (+ samples) | **current best; the reference to beat** |
-| NN | MaturationNet (PyTorch) | curves (+ ensemble samples) | main model; doesn't beat B3 yet |
+| B3 | Parametric curves against GDD, adjusted per plot | curves (+ samples) | the reference a learned model must beat |
+| NN | MaturationNet (PyTorch), stand-alone | curves (+ ensemble samples) | doesn't beat B3 |
+| **Hybrid** | **MaturationNet correcting B3** (milestone 7b) | curves | **current best: 7.5% on reference val, and better than B3 on every stress variant** |
 
 Any curve method can use any of these decision layers:
 1. **the hard rule,**
@@ -47,6 +48,70 @@ Any curve method can use any of these decision layers:
 3. **the expected-value rule over curve samples** (with an optional margin).
 
 Margins and spreads are always tuned on val.
+
+
+
+#### How the baselines were defined
+
+The four baselines come from the architecture plan (`plans/ARCH.md` §5.4). They form a **ladder**: each step uses more of the information available at the forecast date than the one before, so the table shows where a forecast's value comes from.
+
+| Step | Information added |
+|---|---|
+| B0 | the variety and the calendar only |
+| B1 | + the weather: the heat accumulated by the plot |
+| B2 | + everything known at the forecast date, given to a standard machine-learning model |
+| B3 | + an explicit model of how fruit matures, adjusted to each plot with its own lab samples |
+
+B3 was added after a review of the plan. The review pointed out that the neural network needs a comparison that **uses the same inputs and makes the same decision**. Otherwise "the network wins" wouldn't show that the network learned anything.
+
+**Shared protocol:**
+- Every method is **fitted on the train split only** (2010–2018 seasons, cohort A farms).
+- Each gets its own **safety margin tuned on val**: extra days, or a stricter sugar-to-acid ratio.
+- In the table above, each is fitted **once on the reference simulator** and scored **unchanged** on each variant. Nothing is refitted, so the table measures what happens when reality differs from the data a method learned from.
+
+#### How each method works
+
+**B0 — Calendar** (`b0_calendar`, `models/baselines.py`)
+- **Fitting:** for each variety, the median number of days from bloom to the best harvest day across training seasons. For example, about 340 days for Pera.
+- **Prediction:** bloom date + that number of days. Every plot of the variety, in every year, gets the same answer.
+- **Margin:** +72 days. Its errors are large, so it has to wait long to avoid early picks that fail the ratio limit.
+- **What it ignores:** weather, the plot, greening, and the lab samples.
+- **On the variants:** fixed calendar days can't follow a change in maturation speed (`alt_maturation`, 42.0%) or in fruit drop (`alt_drop`, 43.3%).
+
+**B1 — Heat units** (`b1_gdd`, `models/baselines.py`)
+- **Fitting:** for each variety, the median growing degree-days (heat above 12 °C, summed since bloom) reached on the best harvest day in training seasons.
+- **Prediction:** at the forecast date, it adds up the heat observed so far, extends it with the farm's typical weather for the rest of the season, and recommends the first day the total reaches the variety's threshold.
+- **Margin:** +48 days.
+- **What it adds over B0:** warm years and warm farms are harvested earlier.
+- **What it ignores:** the plot's own fruit (samples), greening, nutrition and crop load.
+- **On the variants:** its threshold is tuned to the reference heat-to-maturity relationship, so a faster maturation rule (`alt_maturation`, 26.2%) breaks it. It doesn't model fruit drop, so faster drop also hurts (`alt_drop`, 24.5%).
+
+**B2 — Gradient boosting** (`b2_gbm`, `models/baselines.py`)
+- **What it is:** scikit-learn's `HistGradientBoostingRegressor`, the same algorithm family as LightGBM.
+- **Input features:** a summary of everything known at the forecast date:
+  - all static plot features and the categories (variety, rootstock, region),
+  - heat, water deficit and hot days accumulated so far, and rain in the last 30 days,
+  - projected heat at days 240, 300, 360 and 420 under typical weather,
+  - the latest lab values (weight, juice, Brix, acidity, ratio), the ratio's recent trend, and fruit counts.
+- **Target:** days from the forecast date to the oracle's best day, learned from 30,000 training forecast dates.
+- **Prediction:** forecast date + the predicted days.
+- **Margin:** +33 days.
+- **Strength:** it uses the plot's samples, so its date error is much lower than B0's or B1's.
+- **Weaknesses:**
+  - it predicts a date directly, with no curves, so it can't tell *why* a day is good, can't flag a season with no feasible day, and can't use the expected-value rule,
+  - it learned the reference simulator's input-to-date mapping, so it degrades as much as B1 on the variants (24.0–24.5%).
+
+**B3 — Curve baseline** (`b3_curves`, `models/curve_baseline.py`)
+- **What it models:** the fruit's maturation, like an agronomist would, instead of guessing a date.
+- **Fitting:**
+  - one set of smooth curves per variety against accumulated heat: weight, juice, Brix, acidity and fruit retention (see "B3: curve baseline" above),
+  - six per-plot adjustments: size, maturation speed, juice level, Brix level, acidity level and fruit-drop rate,
+  - priors for those adjustments predicted from the plot's features (greening, leaf N, crop load, age, irrigation…).
+- **Prediction:** at the forecast date, it sets the six adjustments from the plot's lab samples so far, pulled toward the priors, and extends the curves with typical weather. The shared harvest rule then picks the day with the most juice that meets the quality limits.
+- **Margin:** the ratio limit is raised by 1.0 (with the fixed-margin rule).
+- **Why it degrades least on the variants:**
+  - **`alt_maturation`:** the plot's samples reveal the faster maturation, through the "maturation speed" adjustment, and the curves follow (+5.9 points, against +10.1 to +11.2 for B1 and B2).
+  - **`alt_drop`:** fruit counts on marked trees feed the "fruit-drop rate" adjustment (+7.5 points). The variety-level drop curve still comes from the reference, which is why this is B3's hardest variant.
 
 ---
 
@@ -172,6 +237,38 @@ Hyperparameters are in `configs/model.yaml`; command-line flags override the dev
 
 ---
 
+## Hybrid: MaturationNet correcting B3 (`src/pytorch_agro/models/hybrid.py`)
+
+**Why.** The stand-alone network has to learn every curve's shape from noisy samples, and it stays behind B3. The hybrid keeps B3's curve shapes and lets the network learn **only what B3 gets wrong** for each plot and issue date.
+
+```
+B3 (fitted on train) ──► variety curve parameters + θ_B3 (plot parameters fitted to samples available at τ)
+MaturationNet backbone (same inputs) ──► Δθ (correction to θ) + small daily residuals
+B3 curve forms in torch (θ_B3 + Δθ, scenario GDD) + residuals ──► weight, juice, Brix, acid, retention
+```
+
+| Part | Details |
+|---|---|
+| B3 inputs (`B3Augment`) | for each item: the variety's 20 curve parameters and B3's MAP θ at τ (cached by plot-season and issue date; it doesn't depend on the weather scenario) |
+| Backbone | the same as MaturationNet: static encoder, sample encoder, causal TCN, FiLM |
+| Plot correction | Δθ = 2 × (B3 prior SD) × tanh(head): at most ±2 prior standard deviations per parameter |
+| Daily residuals | weight ×exp(±0.02), juice ±0.01, Brix ±0.2, acidity ×exp(±0.03), bounded with tanh |
+| Retention | B3's hazard curve with the corrected drop-scale parameter, so it still starts at 1 and can only fall |
+| Start | both correction heads start at zero, so the untrained model reproduces B3 to float precision |
+
+**Loss:** the MaturationNet loss (quality NLL, fruit-count log ratios, smoothness) plus a **correction penalty**, `lambda_correction × (mean tanh(head)² + mean residual²)` with `lambda_correction: 1.0`. Corrections stay near zero unless the data supports them. The soft date loss is turned off (`lambda_date: 0`), which was slightly better on the small dataset.
+
+**Training:**
+- `agro train --kind hybrid --full-val --device mps --set learning_rate=0.0005 --set lambda_date=0.0`.
+- B3 is fitted first (about 20 s).
+- Val is scored at **epoch 0 (pure B3)** and every 2 epochs on the **full** val split. The best checkpoint is kept, so the result can't be worse than B3 on val.
+- About 20–30 s per epoch on MPS. The reference run stopped at epoch 26, with the best at epoch 18, in about 25 minutes.
+- The checkpoint stores the fitted B3 along with the network.
+
+**What didn't work first.** With wider residual bounds (±5% weight, ±0.03 juice, ±0.5 °Bx, ±10% acidity) and no penalty, the hybrid made B3 worse on the 30-farm dataset (8.2% against 5.2%). The bounds and the penalty fixed that, but the hybrid only *beats* B3 with the full training set (5,347 plot-seasons).
+
+---
+
 ## Decision layer
 
 ### Hard rule (`src/pytorch_agro/decision/rule.py`)
@@ -206,8 +303,11 @@ The margin is chosen on val for each method. The oracle and the scoring always k
 | B1 GDD threshold | +48 days | 15.0% | 9.2% | 34.2 |
 | B2 gradient boosting | +33 days | 14.5% | 7.5% | 28.1 |
 | B3 curves | ratio +1.0 | 8.6% | 3.2% | 22.2 |
-| **B3 curves** | **expected value, spread 0.5, ratio +0.5** | **8.2%** | 5.2% | 15.4 |
+| B3 curves | expected value, spread 0.5, ratio +0.5 | 8.2% | 5.2% | 15.4 |
 | MaturationNet (seed 0) | ratio +1.25 | 14.3% | 6.8% | 26.2 |
+| **Hybrid (B3 + network)** | **ratio +0.75** | **7.5%** | 3.6% | 16.1 |
+
+The hybrid's 7.5% is somewhat optimistic, because the same val split chose its stopping epoch and margin (as it chose every method's margin). The test split gives the unbiased comparison.
 
 **The decision layer matters as much as the model.** Without a margin, every method loses a third or more of the juice (B3: 38.5%) to ratio-limit rejections.
 
@@ -215,20 +315,29 @@ The margin is chosen on val for each method. The oracle and the scoring always k
 
 | Model | Weight (g) | Juice | Brix | Acid | Retention |
 |---|---|---|---|---|---|
-| B3 | **3.7** | **0.008** | **0.25** | **0.015** | **0.028** |
+| B3 | 3.7 | **0.008** | 0.25 | 0.015 | **0.028** |
 | MaturationNet (seed 0) | 6.9 | 0.014 | 0.29 | 0.024 | 0.069 |
+| **Hybrid** | **3.0** | **0.008** | **0.21** | **0.012** | **0.028** |
 
-### Where B3 loses value (fixed-margin decision)
+### Where value is lost (fixed-margin decision)
 
-| Slice | Regret |
-|---|---|
-| HLB < 5% | 1.7% |
-| HLB 5–15% | 2.6% |
-| HLB 15–30% | 9.1% |
-| HLB ≥ 30% | 26.9% |
-| best day = earliest allowed ("asap") | 2.0% |
-| best day > 120 days away | 15.9% |
-| new farms (cohort B) | 7.0% (training farms: 9.0%) |
+| Slice | B3 | Hybrid |
+|---|---|---|
+| HLB < 5% | 1.7% | 1.5% |
+| HLB 5–15% | 2.6% | 2.1% |
+| HLB 15–30% | 9.1% | 7.3% |
+| HLB ≥ 30% | 26.9% | 24.6% |
+| best day = earliest allowed ("asap") | 2.0% | 1.2% |
+| best day ≤ 30 days away | 7.2% | 5.4% |
+| best day 31–60 days away | 7.9% | 6.3% |
+| best day 61–120 days away | 9.5% | 8.2% |
+| best day > 120 days away | 15.9% | 15.1% |
+| training farms (cohort A) | 9.0% | 7.8% |
+| new farms (cohort B) | 7.0% | 6.3% |
+| early / mid / late varieties | 6.1 / 10.3 / 9.4% | 5.7 / 9.3 / 7.3% |
+
+- The hybrid improves on B3 in **every** slice.
+- The hardest cases are still heavy greening and long lead times.
 
 ### Robustness across simulator variants
 
@@ -243,69 +352,17 @@ Each method is fitted on the reference simulator and scored unchanged on the var
 
 - **Ranking:** the same on every variant.
 - **B3:** degrades least.
+- **Hybrid against B3** (separate stress run, `runs/stress_hybrid/`):
+
+| Method | reference | alt_drop | alt_maturation | harvest_censored | late_weight_loss |
+|---|---|---|---|---|---|
+| B3 | 8.6% | 16.2% | 14.5% | 8.7% | 9.7% |
+| **Hybrid** | **7.5%** | **13.4%** | **12.1%** | **7.5%** | **8.2%** |
+
+  The hybrid beats B3 on every variant and degrades less on each: +5.9 points against +7.5 on `alt_drop`, and +4.6 against +5.9 on `alt_maturation`. Its corrections aren't just fitting the reference simulator.
 - **Hardest variants:** changes to fruit drop and maturation speed cost every method the most.
 
-#### How the baselines were defined
 
-The four baselines come from the architecture plan (`plans/ARCH.md` §5.4). They form a **ladder**: each step uses more of the information available at the forecast date than the one before, so the table shows where a forecast's value comes from.
-
-| Step | Information added |
-|---|---|
-| B0 | the variety and the calendar only |
-| B1 | + the weather: the heat accumulated by the plot |
-| B2 | + everything known at the forecast date, given to a standard machine-learning model |
-| B3 | + an explicit model of how fruit matures, adjusted to each plot with its own lab samples |
-
-B3 was added after a review of the plan. The review pointed out that the neural network needs a comparison that **uses the same inputs and makes the same decision**. Otherwise "the network wins" wouldn't show that the network learned anything.
-
-**Shared protocol:**
-- Every method is **fitted on the train split only** (2010–2018 seasons, cohort A farms).
-- Each gets its own **safety margin tuned on val**: extra days, or a stricter sugar-to-acid ratio.
-- In the table above, each is fitted **once on the reference simulator** and scored **unchanged** on each variant. Nothing is refitted, so the table measures what happens when reality differs from the data a method learned from.
-
-#### How each method works
-
-**B0 — Calendar** (`b0_calendar`, `models/baselines.py`)
-- **Fitting:** for each variety, the median number of days from bloom to the best harvest day across training seasons. For example, about 340 days for Pera.
-- **Prediction:** bloom date + that number of days. Every plot of the variety, in every year, gets the same answer.
-- **Margin:** +72 days. Its errors are large, so it has to wait long to avoid early picks that fail the ratio limit.
-- **What it ignores:** weather, the plot, greening, and the lab samples.
-- **On the variants:** fixed calendar days can't follow a change in maturation speed (`alt_maturation`, 42.0%) or in fruit drop (`alt_drop`, 43.3%).
-
-**B1 — Heat units** (`b1_gdd`, `models/baselines.py`)
-- **Fitting:** for each variety, the median growing degree-days (heat above 12 °C, summed since bloom) reached on the best harvest day in training seasons.
-- **Prediction:** at the forecast date, it adds up the heat observed so far, extends it with the farm's typical weather for the rest of the season, and recommends the first day the total reaches the variety's threshold.
-- **Margin:** +48 days.
-- **What it adds over B0:** warm years and warm farms are harvested earlier.
-- **What it ignores:** the plot's own fruit (samples), greening, nutrition and crop load.
-- **On the variants:** its threshold is tuned to the reference heat-to-maturity relationship, so a faster maturation rule (`alt_maturation`, 26.2%) breaks it. It doesn't model fruit drop, so faster drop also hurts (`alt_drop`, 24.5%).
-
-**B2 — Gradient boosting** (`b2_gbm`, `models/baselines.py`)
-- **What it is:** scikit-learn's `HistGradientBoostingRegressor`, the same algorithm family as LightGBM.
-- **Input features:** a summary of everything known at the forecast date:
-  - all static plot features and the categories (variety, rootstock, region),
-  - heat, water deficit and hot days accumulated so far, and rain in the last 30 days,
-  - projected heat at days 240, 300, 360 and 420 under typical weather,
-  - the latest lab values (weight, juice, Brix, acidity, ratio), the ratio's recent trend, and fruit counts.
-- **Target:** days from the forecast date to the oracle's best day, learned from 30,000 training forecast dates.
-- **Prediction:** forecast date + the predicted days.
-- **Margin:** +33 days.
-- **Strength:** it uses the plot's samples, so its date error is much lower than B0's or B1's.
-- **Weaknesses:**
-  - it predicts a date directly, with no curves, so it can't tell *why* a day is good, can't flag a season with no feasible day, and can't use the expected-value rule,
-  - it learned the reference simulator's input-to-date mapping, so it degrades as much as B1 on the variants (24.0–24.5%).
-
-**B3 — Curve baseline** (`b3_curves`, `models/curve_baseline.py`)
-- **What it models:** the fruit's maturation, like an agronomist would, instead of guessing a date.
-- **Fitting:**
-  - one set of smooth curves per variety against accumulated heat: weight, juice, Brix, acidity and fruit retention (see "B3: curve baseline" above),
-  - six per-plot adjustments: size, maturation speed, juice level, Brix level, acidity level and fruit-drop rate,
-  - priors for those adjustments predicted from the plot's features (greening, leaf N, crop load, age, irrigation…).
-- **Prediction:** at the forecast date, it sets the six adjustments from the plot's lab samples so far, pulled toward the priors, and extends the curves with typical weather. The shared harvest rule then picks the day with the most juice that meets the quality limits.
-- **Margin:** the ratio limit is raised by 1.0 (with the fixed-margin rule).
-- **Why it degrades least on the variants:**
-  - **`alt_maturation`:** the plot's samples reveal the faster maturation, through the "maturation speed" adjustment, and the curves follow (+5.9 points, against +10.1 to +11.2 for B1 and B2).
-  - **`alt_drop`:** fruit counts on marked trees feed the "fruit-drop rate" adjustment (+7.5 points). The variety-level drop curve still comes from the reference, which is why this is B3's hardest variant.
 
 #### What each variant changes (columns of the table)
 
@@ -344,15 +401,16 @@ B3's errors near the ratio crossing are **biased**. A margin fixes that, and wid
 
 ## Known limitations
 
-- **MaturationNet doesn't beat B3 yet.** B3's curve forms are close to the simulator's, and the network learns them from about 5,000 noisy seasons. Its retention and weight curves are its weakest.
+- **The stand-alone MaturationNet doesn't beat B3.** B3's curve forms are close to the simulator's, and the network would have to learn them from about 5,000 noisy seasons. The hybrid gets around this by keeping B3's shapes.
+- **The hybrid's gain is modest** (7.5% against 8.2–8.6% on the reference) and comes from one training seed. It is measured on val, which also chose its stopping epoch, so the test split is needed for an unbiased figure.
 - **Date intervals aren't calibrated** at the regret-optimal setting (50% coverage for a nominal 80% P10–P90 interval).
 - **Simulator dependence:** every number above comes from the simulator. B3's advantage partly reflects how closely its forms match the simulator, and that may not hold on real orchards.
 - **The fruit-drop sensitivity analysis** (training without fruit counts) hasn't been run yet.
 
 ## Next steps
 
-1. **MaturationNet as a correction to B3.** The network predicts B3's plot parameters θ for each issue date, plus bounded residual curves on top of the variety curves. Weight becomes asymptote × shape. Early stopping uses full val. It counts as done only if it beats **8.2%** on the reference and B3 on every variant.
-2. **Network ensemble with the expected-value rule:** once seed 4 finishes.
+1. **Firm up the hybrid:** 4 more seeds to measure the spread, and the retention sensitivity analysis.
+2. **Hybrid with the expected-value rule:** analog weather years × hybrid seeds, or B3's posterior draws on θ.
 3. **Separate interval calibration** (target 80% coverage) from the decision setting.
 4. **Final test report:** scored once (`--final`) per cohort and variant, plus test-ood.
 
@@ -374,8 +432,16 @@ B3's errors near the ratio crossing are **biased**. A margin fixes that, and wid
 .venv/bin/agro predict --data data/synthetic/v0.2/reference --checkpoint runs/train/net_v1/model.pt \
     --split val --out runs/predict/net_v1_val.csv
 
-# robustness across simulator variants (~13 min)
+# hybrid: network correcting B3 (~25 min on MPS)
+.venv/bin/agro train --data data/synthetic/v0.2/reference --out runs/train/hybrid_v1 --kind hybrid --full-val \
+    --device mps --set learning_rate=0.0005 --set lambda_date=0.0
+.venv/bin/agro backtest --data data/synthetic/v0.2/reference --method hybrid_net:runs/train/hybrid_v1/model.pt \
+    --split val --tune-margin
+
+# robustness across simulator variants (~13 min for the baselines)
 .venv/bin/agro stress --data-root data/synthetic/v0.2
+.venv/bin/agro stress --data-root data/synthetic/v0.2 --methods b3_curves,hybrid_net:runs/train/hybrid_v1/model.pt \
+    --out runs/stress_hybrid
 ```
 
 ## Code map
@@ -387,11 +453,12 @@ B3's errors near the ratio crossing are **biased**. A margin fixes that, and wid
 | `src/pytorch_agro/models/base.py` | prediction types (curves, dates) |
 | `src/pytorch_agro/models/baselines.py` | B0, B1, B2 |
 | `src/pytorch_agro/models/curve_baseline.py` | B3, with its Laplace posterior |
-| `src/pytorch_agro/models/maturation_net.py` | MaturationNet, the soft rule, losses |
+| `src/pytorch_agro/models/maturation_net.py` | MaturationNet backbone and curve head, the soft rule, losses |
+| `src/pytorch_agro/models/hybrid.py` | hybrid: B3 inputs per item, B3 curve forms in torch, bounded corrections |
 | `src/pytorch_agro/train.py` | training loop, forecaster wrapper, checkpoints |
 | `src/pytorch_agro/uncertainty.py` | curve samplers, expected-value rule, spread and margin tuning |
 | `src/pytorch_agro/evaluate.py` | backtest scoring, safety-margin tuning, reports |
 | `src/pytorch_agro/stress.py` | fit on reference, score on every variant |
 | `configs/model.yaml` | MaturationNet hyperparameters |
 | `configs/processor.yaml` | objective, quality limits, booking lead |
-| `tests/test_maturation_net.py`, `tests/test_uncertainty.py`, `tests/test_baselines.py` | model tests |
+| `tests/test_maturation_net.py`, `tests/test_hybrid.py`, `tests/test_uncertainty.py`, `tests/test_baselines.py` | model tests |
