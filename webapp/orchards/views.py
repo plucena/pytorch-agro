@@ -126,6 +126,9 @@ def plot_detail(request, ps_id: str):
         "mean_temp": weather["tmean"].mean(),
     }
     issue_dates = list(ps.issue_dates.values("issue_idx", "tau_day", "issue_date"))
+    processor = card.processor or {}
+    tau_min = (ps.bloom_available_from - ps.bloom_date).days
+    tau_max = processor.get("season_end_days", 480) - processor.get("booking_lead_days", 7)
     avail = pd.to_datetime(samples["available_from"]) if len(samples) else pd.Series([], dtype="datetime64[ns]")
     for d in issue_dates:
         d["samples_known"] = int((avail <= pd.Timestamp(d["issue_date"])).sum())
@@ -140,4 +143,7 @@ def plot_detail(request, ps_id: str):
         "season_end": season_end,
         "issue_dates": issue_dates,
         "limits": limits,
+        "tau_min": tau_min,
+        "tau_max": tau_max,
+        "first_tau": issue_dates[0]["tau_day"] if issue_dates else tau_min,
     })  # fmt: skip

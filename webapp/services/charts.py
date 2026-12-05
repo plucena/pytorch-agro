@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
+import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
@@ -126,3 +127,89 @@ def weather_charts(weather: pd.DataFrame) -> str:
                       title=dict(text="Season weather (observed)", y=0.98),
                       legend=dict(orientation="h", y=-0.14))  # fmt: skip
     return _html(fig, "weather-charts")
+
+
+def forecast_charts(f, samples: pd.DataFrame) -> str:
+    """Forecast panel: J(d) on top, then the predicted curves with the plot's samples.
+
+    f: services.model_service.Forecast. samples: day, sample_date, available_from, brix, acid, juice_frac,
+    weight_g. Samples whose lab result was available by the issue date are drawn filled; later ones hollow.
+    """
+    p = f.processor
+    days = f.days
+    fig = make_subplots(
+        rows=3, cols=3, vertical_spacing=0.09, horizontal_spacing=0.07,
+        specs=[[{"colspan": 3}, None, None], [{}, {}, {}], [{}, {}, {}]],
+        row_heights=[0.38, 0.31, 0.31],
+        subplot_titles=("Expected juice per hectare if harvested on each day (kg/ha)", "Brix (°Bx)", "Acidity (%)",
+                        "Brix / acid ratio", "Juice fraction", "Fruit weight (g)", "Fruit retention (share on tree)"),
+    )  # fmt: skip
+    dates = (f.bloom_date + pd.to_timedelta(days, unit="D")).strftime("%Y-%m-%d")
+
+    # --- J(d): feasible vs not, under the real limits
+    feasible = (
+        (f.ratio >= p["ratio_min"]) & (f.ratio <= p["ratio_max"]) & (f.curves["juice_frac"] >= p["juice_min"])
+        & (f.curves["brix"] >= p["brix_min"])
+    )  # fmt: skip
+    in_window = (days >= f.window_start) & (days <= p["season_end_days"])
+    for mask, name, style in (
+        (feasible & in_window, "meets the limits", dict(color=ORANGE, width=3)),
+        (~feasible & in_window, "fails a limit", dict(color=GREY, width=2, dash="dot")),
+        (~in_window, "before the booking window", dict(color="#c9c3b8", width=1.5)),
+    ):
+        fig.add_trace(go.Scatter(x=days, y=np.where(mask, f.juice_kg_ha, np.nan), name=name, line=style,
+                                 customdata=dates, connectgaps=False,
+                                 hovertemplate="day %{x} · %{customdata}<br>%{y:,.0f} kg/ha<extra>" + name + "</extra>"),
+                      row=1, col=1)  # fmt: skip
+    fig.add_vrect(x0=days[0], x1=f.window_start, fillcolor="#8a94a3", opacity=0.08, line_width=0, row=1, col=1)
+    fig.add_trace(go.Scatter(x=[f.day], y=[f.value], mode="markers+text", name="recommended",
+                             marker=dict(size=14, color=ORANGE, symbol="star", line=dict(width=1, color="white")),
+                             text=[f"harvest {f.recommended_date:%Y-%m-%d}"], textposition="top center",
+                             hovertemplate=f"recommended: day {f.day}<br>%{{y:,.0f}} kg/ha<extra></extra>"),
+                  row=1, col=1)  # fmt: skip
+
+    # --- curves with samples
+    s = samples.copy()
+    if len(s):
+        s["ratio"] = s["brix"] / s["acid"]
+        known = pd.to_datetime(s["available_from"]) <= f.issue_date
+    panels = [("brix", "brix", 2, 1), ("acid", "acid", 2, 2), ("ratio", None, 2, 3), ("juice_frac", "juice_frac", 3, 1),
+              ("weight_g", "weight_g", 3, 2), ("retention", None, 3, 3)]  # fmt: skip
+    for key, sample_col, r, c in panels:
+        y = f.ratio if key == "ratio" else f.curves[key]
+        fig.add_trace(go.Scatter(x=days, y=y, mode="lines", line=dict(color=BLUE, width=2.2), name="forecast",
+                                 showlegend=(r, c) == (2, 1), legendgroup="forecast", customdata=dates,
+                                 hovertemplate="day %{x} · %{customdata}<br>forecast %{y:.3f}<extra></extra>"),
+                      row=r, col=c)  # fmt: skip
+        col = "ratio" if key == "ratio" else sample_col
+        if col and len(s):
+            for mask, label, marker in (
+                (known, "samples known at the forecast date", dict(size=7, color=GREEN)),
+                (~known, "later samples (not used)", dict(size=7, color="rgba(0,0,0,0)", line=dict(width=1.3, color=GREY))),
+            ):
+                ok = mask & s[col].notna()
+                fig.add_trace(go.Scatter(x=s.loc[ok, "day"], y=s.loc[ok, col], mode="markers", marker=marker, name=label,
+                                         showlegend=(r, c) == (2, 1), legendgroup=label,
+                                         customdata=s.loc[ok, "sample_date"].astype(str),
+                                         hovertemplate="sample %{customdata} (day %{x})<br>%{y:.3f}<extra>" + label + "</extra>"),
+                              row=r, col=c)  # fmt: skip
+    fig.add_hrect(y0=p["ratio_min"], y1=p["ratio_max"], fillcolor=GREEN, opacity=0.07, line_width=0, row=2, col=3)
+    fig.add_hline(y=p["ratio_min"], line=dict(color=GREEN, dash="dash", width=1), row=2, col=3)
+    fig.add_hline(y=p["ratio_min"] + f.margin, line=dict(color=ORANGE, dash="dot", width=1), row=2, col=3,
+                  annotation_text=f"decision limit (+{f.margin:g} margin)", annotation_font_size=10,
+                  annotation_position="bottom right")  # fmt: skip
+    fig.add_hline(y=p["juice_min"], line=dict(color=GREEN, dash="dash", width=1), row=3, col=1)
+    fig.add_hline(y=p["brix_min"], line=dict(color=GREEN, dash="dash", width=1), row=2, col=1)
+
+    # forecast date and recommendation on every panel
+    for r, c in [(1, 1), (2, 1), (2, 2), (2, 3), (3, 1), (3, 2), (3, 3)]:
+        fig.add_vline(x=f.tau_day, line=dict(color="#1f2933", dash="dash", width=1), row=r, col=c)
+        fig.add_vline(x=f.day, line=dict(color=ORANGE, dash="dot", width=1.5), row=r, col=c)
+    fig.add_annotation(x=f.tau_day, y=1, yref="y domain", xref="x", text="forecast date", showarrow=False,
+                       xanchor="right", yanchor="top", font=dict(size=10, color="#1f2933"), row=1, col=1)  # fmt: skip
+    for c in (1, 2, 3):
+        fig.update_xaxes(title_text="days since bloom", row=3, col=c)
+    fig.update_xaxes(title_text="days since bloom", row=1, col=1)
+    fig.update_layout(**{**LAYOUT, "margin": dict(l=55, r=20, t=50, b=40)}, height=980,
+                      legend=dict(orientation="h", y=-0.06, x=0))  # fmt: skip
+    return _html(fig, "forecast-charts")

@@ -1,0 +1,21 @@
+<div class="forecast-summary">
+  <div class="big {% if f.status == 'feasible' %}ok{% else %}warn{% endif %}">
+    {% if f.status == "feasible" %}
+      <span class="label">Recommended harvest</span>
+      <strong>{{ f.recommended_date|date:"D j M Y" }}</strong>
+      <span class="muted">day {{ f.day }} since bloom · {{ f.days_ahead }} days after the forecast date</span>
+    {% else %}
+      <span class="label">No day is expected to meet the quality limits</span>
+      <strong>least-bad day: {{ f.recommended_date|date:"D j M Y" }}</strong>
+      <span class="muted">flagged: <code>{{ f.status }}</code></span>
+    {% endif %}
+  </div>
+  <dl class="kv small">
+    <dt>Forecast made on</dt><dd>{{ f.issue_date|date:"Y-m-d" }} (day {{ f.tau_day }})</dd>
+    <dt>Expected juice</dt><dd>{{ pick.tons|floatformat:1 }} t/ha on that day</dd>
+    <dt>At harvest</dt><dd>ratio {{ pick.ratio|floatformat:1 }} · Brix {{ pick.brix|floatformat:1 }} · juice {{ pick.juice|floatformat:3 }} · {{ pick.weight|floatformat:0 }} g · {% widthratio pick.retention 1 100 %}% of fruit still on the tree</dd>
+    <dt>Inputs used</dt><dd>{{ n_known }} of {{ n_samples }} samples{% if last_known %} (latest sampled {{ last_known|date:"Y-m-d" }}){% endif %}; weather observed up to {{ f.issue_date|date:"Y-m-d" }}, then the farm's climatology</dd>
+    <dt>Decision rule</dt><dd>fixed safety margin: ratio limit {{ f.processor.ratio_min }} + {{ f.margin }}; candidate days from {{ f.window_start }} (booking lead {{ f.processor.booking_lead_days }} days)</dd>
+  </dl>
+</div>
+<div class="chart">{{ chart|safe }}</div>

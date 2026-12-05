@@ -9,8 +9,9 @@
 
 {% if not final_report_done %}
 <div class="notice">
-  <strong>Final test report still running.</strong> Model forecasts on the test data are enabled once
-  <code>{{ final_report_marker }}</code> exists, so the single frozen scoring of the test splits (milestone 9) comes first.
+  <strong>Final test report still running.</strong> The single scoring of the test splits (milestone 9) is in progress,
+  with every setting frozen in <code>configs/final.yaml</code>. Forecasts shown here can't change it; the report is
+  complete when <code>{{ final_report_marker }}</code> exists.
 </div>
 {% endif %}
 
