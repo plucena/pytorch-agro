@@ -42,6 +42,18 @@ This step writes two files:
 
 In Python, `pytorch_agro.data.dataset.IssueDataset` serves items that contain only what was known on each issue date.
 
+## Backtest a method
+
+```bash
+.venv/bin/agro backtest --data data/synthetic/v0.2/reference --method oracle_curves --split val
+```
+
+This scores the method on every issue date of the split and writes `REPORT.md`, `summary.json` and `per_issue.parquet` under `runs/backtest/`.
+- **Metrics:** regret against the oracle, quality-limit violations, "no feasible date" flags, date error and curve error.
+- **Breakdowns:** lead time, variety, region, greening (HLB) level and farm cohort.
+- **Test splits:** these are refused unless you pass `--final`.
+- **Reference methods:** `oracle_curves` and `oracle_shift_<days>` read the hidden truth. They exist only to check the scoring.
+
 ## Configuration
 
 | File | Settings |

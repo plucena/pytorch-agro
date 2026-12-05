@@ -6,4 +6,4 @@ juice_min: 0.45
 brix_min: 9.0
 booking_lead_days: 7      # earliest pick date = issue date + this
 season_end_days: 480      # last candidate day, counted from bloom
-infeasible_value: 0.0     # share of J credited when a pick breaks the true limits (0 = load rejected)
+infeasible_value: 0.0     # 0-1: a pick that breaks the true limits earns this share of J(t*) at most (0 = load rejected)

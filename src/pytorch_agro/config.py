@@ -222,6 +222,14 @@ class ProcessorConfig(_Cfg):
     season_end_days: int = 480
     infeasible_value: float = 0.0
 
+    @model_validator(mode="after")
+    def _check(self) -> ProcessorConfig:
+        if not 0.0 <= self.infeasible_value <= 1.0:
+            raise ValueError("infeasible_value must be between 0 and 1")
+        if self.ratio_min >= self.ratio_max:
+            raise ValueError("ratio_min must be below ratio_max")
+        return self
+
 
 # --------------------------------------------------------------------------- data / splits
 
