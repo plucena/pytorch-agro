@@ -183,6 +183,25 @@ def _sensitivity(args: argparse.Namespace) -> int:
     return 0
 
 
+def _export(args: argparse.Namespace) -> int:
+    import json
+    import subprocess
+
+    from pytorch_agro.export import export_model
+    from pytorch_agro.train import MaturationNetForecaster
+
+    processor = load_processor_config(args.processor)
+    f = MaturationNetForecaster.load(Path(args.checkpoint), processor)
+    decision = json.loads(Path(args.decision).read_text(encoding="utf-8")) if args.decision else {}
+    commit = subprocess.run(["git", "rev-parse", "--short", "HEAD"], capture_output=True, text=True).stdout.strip()
+    provenance = {"checkpoint": str(args.checkpoint), "git_commit": commit or None,
+                  "training_data": f.normalizer.fitted_on, "processor": processor.model_dump()}  # fmt: skip
+    out = export_model(f, Path(args.out), decision, provenance)
+    for p in sorted(out.iterdir()):
+        print(f"{p.stat().st_size / 1024:8.1f} KB  {p}")
+    return 0
+
+
 def _final(args: argparse.Namespace) -> int:
     from pytorch_agro.final import load_plan, run_final
 
@@ -323,6 +342,13 @@ def build_parser() -> argparse.ArgumentParser:
     se.add_argument("--processor", default="configs/processor.yaml")
     se.add_argument("--data-config", default="configs/data.yaml")
     se.set_defaults(func=_sensitivity)
+
+    ex = sub.add_parser("export", help="write a pickle-free model folder (weights + JSON) from a training checkpoint")
+    ex.add_argument("--checkpoint", required=True, help="runs/train/<name>/model.pt")
+    ex.add_argument("--out", required=True, help="e.g. models/hybrid_v1")
+    ex.add_argument("--decision", default=None, help="JSON with extra decision settings (expected-value spreads)")
+    ex.add_argument("--processor", default="configs/processor.yaml")
+    ex.set_defaults(func=_export)
 
     fi = sub.add_parser("final", help="score the test splits ONCE with settings frozen from val (milestone 9)")
     fi.add_argument("--config", default="configs/final.yaml")

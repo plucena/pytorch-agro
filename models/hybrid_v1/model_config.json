@@ -1,0 +1,41 @@
+{
+  "format_version": 1,
+  "kind": "hybrid",
+  "season_days": 480,
+  "model": {
+    "hidden": 64,
+    "embedding_dim": 8,
+    "tcn_dilations": [
+      1,
+      2,
+      4,
+      8,
+      16,
+      32,
+      64,
+      128
+    ],
+    "tcn_kernel": 3,
+    "decoder_hidden": 128,
+    "dropout": 0.1,
+    "time_frequencies": 8,
+    "lambda_count": 1.0,
+    "lambda_date": 0.0,
+    "lambda_smooth": 0.01,
+    "lambda_correction": 1.0,
+    "date_huber_days": 7.0,
+    "soft_rule_temperature": 0.02,
+    "soft_ratio_scale": 0.3,
+    "soft_juice_scale": 0.01,
+    "soft_brix_scale": 0.2,
+    "batch_size": 64,
+    "learning_rate": 0.0005,
+    "weight_decay": 0.0001,
+    "max_epochs": 40,
+    "eval_every": 2,
+    "patience": 4,
+    "grad_clip": 1.0,
+    "seed": 0,
+    "device": "cpu"
+  }
+}

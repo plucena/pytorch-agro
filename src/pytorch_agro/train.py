@@ -240,6 +240,11 @@ class MaturationNetForecaster:
 
     @classmethod
     def load(cls, path: Path, processor: ProcessorConfig, log: Callable[[str], None] = print) -> MaturationNetForecaster:
+        """Load an export folder (pickle-free, see export.py) or a training checkpoint `model.pt` (a pickle)."""
+        if Path(path).is_dir():
+            from pytorch_agro.export import load_model
+
+            return load_model(Path(path), processor, log=log)
         ckpt = torch.load(path, map_location="cpu", weights_only=False)
         cfg = ModelConfig.model_validate(ckpt["model_config"])
         self = cls(cfg, processor, log=log, kind=ckpt.get("kind", "net"))

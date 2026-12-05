@@ -271,44 +271,57 @@ B3 curve forms in torch (θ_B3 + Δθ, scenario GDD) + residuals ──► weigh
 
 ## Model files, parameters and how to use them
 
-### Files
+### The model to use: `models/hybrid_v1/` (in the repository)
 
-Each training run writes a folder under `runs/train/<name>/`. `runs/` is gitignored, so these files live only on the machine that trained them; rebuild them with the commands in "Reproduce".
+The recommended model is the **hybrid, seed 0** (7.5% val regret; 7.1% with the expected-value rule). It is committed as a small, self-contained folder that holds **only what's needed to run it**: no training history, no Python pickles.
+
+| File | Size | Format | Contents | Used for |
+|---|---|---|---|---|
+| `weights.pt` | 645 KB | PyTorch state dict, **tensors only** | the network's 160,653 values (weights, biases, B3 prior SDs); names and shapes in the table below | rebuilding the network; loads with `torch.load(..., weights_only=True)` |
+| `model_config.json` | 1 KB | JSON | `kind: hybrid`, `season_days: 480`, export format version, and every `configs/model.yaml` setting used in training (hidden size 64, TCN dilations, dropout, loss weights…) | building the network with the right shapes |
+| `normalizer.json` | 3 KB | JSON | train-only means and standard deviations (23 static, 14 daily, 6 sample features) and the category vocabularies (region, variety, variety group, rootstock) | turning raw inputs into the scale the network was trained on |
+| `b3.json` | 9 KB | JSON | the fitted B3 the network corrects: 20 curve parameters per variety, the ridge prior (6 × 15 coefficients, 6 intercepts, feature means and SDs, rootstock list), the prior SDs, measurement noise, default crop load per variety | B3's estimate θ_B3 at each issue date, and the curve shapes |
+| `decision.json` | 1 KB | JSON | `safety_margin` 0.75 (fixed-margin rule); `expected_value` settings (decision spread 0.5, ratio margin +0.5, interval spread 2.0, weather years 2–11, 5 θ draws); `default_fruits_per_ha`; provenance (source checkpoint, git commit, training data, processor limits, best val regret) | the harvest decision on top of the curves |
+
+**Created with:**
+```bash
+.venv/bin/agro export --checkpoint runs/train/hybrid_v1/model.pt --out models/hybrid_v1 --decision <expected-value settings JSON>
+```
+
+**Loading:** `MaturationNetForecaster.load(Path("models/hybrid_v1"), processor)` accepts the folder. So do `agro predict --checkpoint models/hybrid_v1` and `agro backtest --method hybrid_net:models/hybrid_v1`. Nothing in the folder is unpickled: the weights load as plain tensors and the rest is JSON (`src/pytorch_agro/export.py`).
+
+**Verified:** the folder gives the same curves as the training checkpoint, with differences under 1e-6 (tested in `tests/test_export.py`).
+
+**What else is needed to run it:**
+- **The code:** this repository, which defines the network (`models/hybrid.py`, `models/maturation_net.py`) and the B3 curve forms.
+- **Inputs for each forecast:** a plot-season's static data, weather and samples available at the issue date, in the schema described in [DATASET.md](DATASET.md).
+
+### Training checkpoints (local only, not in the repository)
+
+Each training run also writes a folder under `runs/train/<name>/`, which is gitignored:
 
 | File | Size | Content |
 |---|---|---|
-| `model.pt` | about 660 KB | everything needed to predict: network weights, configuration, normalizer, fitted B3 (hybrid only), tuned margin, history |
+| `model.pt` | about 660 KB | a **pickle**: network weights, configuration, normalizer, the fitted B3 object (hybrid only), tuned margin, history. Loading it runs code (`weights_only=False`), so it's for local use only. |
 | `history.csv` | a few KB | per-epoch losses, val regret and margin |
 | `train.log` | a few KB | the same, as text |
 
-**Trained checkpoints:**
+**Trained runs on the training machine:**
 
 | Run | Kind | Best val regret | Val margin |
 |---|---|---|---|
-| `runs/train/hybrid_v1` | hybrid (seed 0), **recommended** | 7.51% | ratio +0.75 |
+| `runs/train/hybrid_v1` | hybrid (seed 0); **exported to `models/hybrid_v1`** | 7.51% | ratio +0.75 |
 | `runs/train/hybrid_v1_seed{1,2,3,4}` | hybrid | 7.58 / 7.63 / 7.65 / 7.74% | ratio +0.75 |
 | `runs/train/net_v1` | stand-alone MaturationNet (seed 0) | 14.2%* | ratio +1.25 |
 | `runs/train/net_v1_seed{1,2,3,4}` | stand-alone MaturationNet | 11.3 / 13.1 / 11.3 / 12.0%* | ratio +1.25 to +1.5 |
 
 \* on the 300-plot-season val subsample; the hybrid figures are on full val.
 
-**Contents of `model.pt`** (a Python dictionary saved with `torch.save`):
-
-| Key | Content |
-|---|---|
-| `state_dict` | network weights and biases (tables below) |
-| `model_config` | the `configs/model.yaml` settings used, including overrides (learning rate, `lambda_date`, seed, device) |
-| `kind` | `"hybrid"`, or missing for the stand-alone network |
-| `b3` | the fitted B3 (`CurveBaseline` object) the hybrid corrects; hybrid only |
-| `normalizer` | train-only means and standard deviations: 23 static, 14 daily and 6 sample features, plus the category vocabularies |
-| `season_days` | 480 |
-| `default_fruits` | fruit per hectare used when the crop-load estimate isn't available yet (train median, about 235,000) |
-| `best_val_regret`, `val_margin` | the early-stopping result and the safety margin tuned on val |
-| `history` | the same rows as `history.csv` |
+To export another run, use `agro export --checkpoint runs/train/<name>/model.pt --out models/<name>`.
 
 ### Network weights and biases
 
-The hybrid has **160,653 values**: 158,904 weights, 1,742 biases, the learned count-noise scale, and B3's 6 prior standard deviations (a fixed buffer, not trained). The stand-alone MaturationNet has 160,131: the same backbone, a 10-output decoder, and no θ head. Everything is float32.
+These are the tensors in `models/hybrid_v1/weights.pt`. The hybrid has **160,653 values**: 158,904 weights, 1,742 biases, the learned count-noise scale, and B3's 6 prior standard deviations (a fixed buffer, not trained). The stand-alone MaturationNet has 160,131: the same backbone, a 10-output decoder, and no θ head. Everything is float32.
 
 | Module | Layers (shapes are weight; bias) | Weights | Biases | Role |
 |---|---|---|---|---|
@@ -326,16 +339,17 @@ The hybrid has **160,653 values**: 158,904 weights, 1,742 biases, the learned co
 
 In the hybrid, `decoder.3` and `theta_head` were **initialized to zero**, so the untrained model is exactly B3. The trained values are the learned corrections.
 
-### B3 parameters inside the hybrid checkpoint
+### B3 parameters (`models/hybrid_v1/b3.json`)
 
-B3 isn't trained by gradient descent. It's fitted by nonlinear least squares and ridge regression, and the fitted object is stored in `ck["b3"]`:
+B3 isn't trained by gradient descent. It's fitted by nonlinear least squares and ridge regression, and its parameters are stored in `b3.json`:
 
 | Part | Size | Content |
 |---|---|---|
-| Variety curves (`b3.curves_[variety]`) | 20 per variety × 7 varieties | weight (3), juice (6), Brix (4), acidity (3), retention (4) |
-| Plot-parameter prior (`b3.ridge_`) | 6 × 15 coefficients + 6 intercepts | θ prior mean from 11 static features + 4 rootstock indicators |
-| Prior width (`b3.prior_sd_`) | 6 | 0.069 (weight scale), 0.016 (speed), 0.007 (juice), 0.148 (Brix), 0.014 (acid), 0.087 (drop) |
-| Measurement noise (`b3.sigma_`) | 5 | weight 7.5 g, juice 0.019, Brix 0.33, acid 0.049, log count ratio 0.025 |
+| Variety curves (`variety_curves`) | 20 per variety × 7 varieties | weight (3), juice (6), Brix (4), acidity (3), retention (4) |
+| Plot-parameter prior (`prior.ridge_coef`, `prior.ridge_intercept`) | 6 × 15 coefficients + 6 intercepts | θ prior mean from 11 static features (standardized with `prior.feature_mean`, `prior.feature_std`) + 4 rootstock indicators |
+| Prior width (`prior.prior_sd`) | 6 | 0.069 (weight scale), 0.016 (speed), 0.007 (juice), 0.148 (Brix), 0.014 (acid), 0.087 (drop) |
+| Measurement noise (`measurement_sd`) | 5 | weight 7.5 g, juice 0.019, Brix 0.33, acid 0.049, log count ratio 0.025 |
+| Default crop load (`default_crop_load`) | 7 | fruits per tree per variety, used when the crop-load estimate isn't available yet |
 
 **Fitted variety curves (main values):**
 
@@ -356,7 +370,7 @@ These are close to the simulator's settings for each variety (for example, Pera'
 **Command line:** recommendations for every issue date of a split, with the checkpoint's own val margin. The test splits are reserved for the final report (`agro final`).
 
 ```bash
-.venv/bin/agro predict --data data/synthetic/v0.2/reference --checkpoint runs/train/hybrid_v1/model.pt \
+.venv/bin/agro predict --data data/synthetic/v0.2/reference --checkpoint models/hybrid_v1 \
     --split val --out runs/predict/hybrid_v1_val.csv
 # columns: ps_id, issue_idx, tau_day, issue_date, recommended_day, status, recommended_date
 ```
@@ -374,7 +388,7 @@ from pytorch_agro.train import MaturationNetForecaster
 
 processor = load_processor_config("configs/processor.yaml")
 tables = SyntheticTables("data/synthetic/v0.2/reference", load_data_config("configs/data.yaml"), processor)
-model = MaturationNetForecaster.load(Path("runs/train/hybrid_v1/model.pt"), processor)
+model = MaturationNetForecaster.load(Path("models/hybrid_v1"), processor)  # the exported folder
 
 issues = tables.issues[tables.issues["split"] == "val"].head(5)  # any rows with ps_id and tau_day
 pred = model.predict(tables, issues)  # curves for days 100..480: weight_g, juice_frac, brix, acid, retention
@@ -390,8 +404,9 @@ For data without true curves (new seasons), load with `SyntheticTables(..., load
 ```python
 from pytorch_agro.uncertainty import EVForecaster, HybridSampler
 
+settings = model.decision_settings["expected_value"]  # from models/hybrid_v1/decision.json
 ev = EVForecaster(HybridSampler(model, device="cpu"), processor)
-ev.spread_, ev.margin_, ev.interval_spread_ = 0.5, 0.5, 2.0  # frozen from val (configs/final.yaml)
+ev.spread_, ev.margin_, ev.interval_spread_ = settings["decision_spread"], settings["ratio_margin"], settings["interval_spread"]
 out = ev.predict(tables, issues)
 print(out.day, out.status, out.date_quantiles, out.p_no_feasible)  # day, flag, P10/P50/P90, P(no feasible)
 ```
@@ -399,17 +414,20 @@ print(out.day, out.status, out.date_quantiles, out.p_no_feasible)  # day, flag, 
 **Inspecting the weights and B3's parameters:**
 
 ```python
+import json
+
 import torch
 
-ck = torch.load("runs/train/hybrid_v1/model.pt", map_location="cpu", weights_only=False)
-for name, tensor in ck["state_dict"].items():
+weights = torch.load("models/hybrid_v1/weights.pt", map_location="cpu", weights_only=True)  # tensors only
+for name, tensor in weights.items():
     print(name, tuple(tensor.shape))
-theta_head = ck["state_dict"]["theta_head.weight"]  # (6, 128): context → Δθ
-b3 = ck["b3"]
-print(b3.curves_["Pera"].w, b3.prior_sd_)
+theta_head = weights["theta_head.weight"]  # (6, 128): context → Δθ
+
+b3 = json.load(open("models/hybrid_v1/b3.json"))
+print(b3["variety_curves"]["Pera"]["weight"], b3["prior"]["prior_sd"])
 ```
 
-`weights_only=False` is needed because the checkpoint holds Python objects (the fitted B3 and the configuration). Like any pickle, it runs code when loaded, so only load checkpoints you trust.
+Training checkpoints under `runs/train/` are pickles. They need `weights_only=False`, which runs code when loaded, so only open the ones you created yourself.
 
 ---
 
@@ -674,6 +692,8 @@ done
 | `src/pytorch_agro/models/maturation_net.py` | MaturationNet backbone and curve head, the soft rule, losses |
 | `src/pytorch_agro/models/hybrid.py` | hybrid: B3 inputs per item, B3 curve forms in torch, bounded corrections |
 | `src/pytorch_agro/train.py` | training loop, forecaster wrapper, checkpoints |
+| `src/pytorch_agro/export.py` | pickle-free export and loading of a trained model (`agro export`) |
+| `models/hybrid_v1/` | the exported recommended model: weights and the JSON files needed to run it |
 | `src/pytorch_agro/uncertainty.py` | curve samplers (B3, hybrid, network), expected-value rule, decision tuning and separate interval calibration |
 | `src/pytorch_agro/evaluate.py` | backtest scoring, safety-margin tuning, reports |
 | `src/pytorch_agro/stress.py` | fit on reference, score on every variant |

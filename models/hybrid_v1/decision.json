@@ -1,0 +1,35 @@
+{
+  "safety_margin": 0.75,
+  "default_fruits_per_ha": 235012.57107562752,
+  "expected_value": {
+    "decision_spread": 0.5,
+    "ratio_margin": 0.5,
+    "interval_spread": 2.0,
+    "weather_years": [
+      2,
+      11
+    ],
+    "theta_draws": 5,
+    "source": "tuned on val, runs/backtest/v0.2/reference/val/hybrid_net_ev"
+  },
+  "provenance": {
+    "best_val_regret": 0.07511950873562845,
+    "checkpoint": "runs/train/hybrid_v1/model.pt",
+    "git_commit": "4704fa4",
+    "training_data": {
+      "split": "train",
+      "n_plot_seasons": 5347,
+      "latest_record_date": "2020-02-21"
+    },
+    "processor": {
+      "objective": "juice",
+      "ratio_min": 10.0,
+      "ratio_max": 18.0,
+      "juice_min": 0.45,
+      "brix_min": 9.0,
+      "booking_lead_days": 7,
+      "season_end_days": 480,
+      "infeasible_value": 0.0
+    }
+  }
+}
