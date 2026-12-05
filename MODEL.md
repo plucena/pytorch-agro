@@ -52,7 +52,35 @@ Margins and spreads are always tuned on val.
 
 ## B3: curve baseline (`src/pytorch_agro/models/curve_baseline.py`)
 
-**Curve forms.** Each variety has its own parametric curves against cumulative GDD since bloom:
+### What GDD is
+
+**GDD (growing degree-days)** measures how much useful heat a crop has received. Fruit develops in step with accumulated warmth, not with the calendar, so B3 measures the season's progress in GDD rather than in days.
+
+Each day adds the degrees of mean temperature above a **base temperature**, below which citrus fruit barely develops:
+
+```
+daily GDD = max(0, min(Tmean, 36 °C) − 12 °C)
+cumulative GDD(d) = sum of daily GDD from bloom to day d
+```
+
+- **Base 12 °C:** a cool winter day at 14 °C adds 2 GDD, and a summer day at 26 °C adds 14.
+- **Cap at 36 °C:** extreme heat doesn't speed development further.
+- **Settings:** both values are in `configs/data.yaml` (`features.gdd_base`, `features.gdd_cap`).
+
+**Why it matters for oranges.** Two plots of the same variety that bloom on the same day can mature weeks apart. One in the warm Noroeste (mean about 24 °C) piles up heat much faster than one at altitude in the Sudoeste (about 21 °C). Counted in GDD, they reach maturity at about the same point. In the simulator, for example, Pera matures at about 3,550 GDD after bloom, which is roughly 340–360 days at a typical site. A warm year gets there sooner, and a cool one later.
+
+**How it's computed at a forecast date τ.** The model can't know the future weather, so:
+- **up to the day before τ:** the farm's observed temperatures,
+- **after that:** the weather scenario (climatology: the same calendar days averaged over 2–11 years earlier), giving the *expected* GDD for the rest of the season.
+
+**How B3 uses it:**
+- Every B3 curve (weight, juice, Brix, acidity, fruit drop) is a function of cumulative GDD, not of days.
+- The per-plot **maturation speed** adjustment rescales the GDD axis. A plot whose samples show faster ripening is moved further along its curves for the same heat.
+- In the `alt_maturation` variant the simulator counts GDD from 10.5 °C instead of 12 °C. Fruit then ripens earlier than a 12 °C GDD count predicts, and the maturation-speed adjustment is what lets B3 catch up from the plot's samples.
+
+### Curve forms
+
+Each variety has its own parametric curves against cumulative GDD since bloom:
 
 | Curve | Form |
 |---|---|
@@ -217,6 +245,78 @@ Each method is fitted on the reference simulator and scored unchanged on the var
 - **B3:** degrades least.
 - **Hardest variants:** changes to fruit drop and maturation speed cost every method the most.
 
+#### How the baselines were defined
+
+The four baselines come from the architecture plan (`plans/ARCH.md` §5.4). They form a **ladder**: each step uses more of the information available at the forecast date than the one before, so the table shows where a forecast's value comes from.
+
+| Step | Information added |
+|---|---|
+| B0 | the variety and the calendar only |
+| B1 | + the weather: the heat accumulated by the plot |
+| B2 | + everything known at the forecast date, given to a standard machine-learning model |
+| B3 | + an explicit model of how fruit matures, adjusted to each plot with its own lab samples |
+
+B3 was added after a review of the plan. The review pointed out that the neural network needs a comparison that **uses the same inputs and makes the same decision**. Otherwise "the network wins" wouldn't show that the network learned anything.
+
+**Shared protocol:**
+- Every method is **fitted on the train split only** (2010–2018 seasons, cohort A farms).
+- Each gets its own **safety margin tuned on val**: extra days, or a stricter sugar-to-acid ratio.
+- In the table above, each is fitted **once on the reference simulator** and scored **unchanged** on each variant. Nothing is refitted, so the table measures what happens when reality differs from the data a method learned from.
+
+#### How each method works
+
+**B0 — Calendar** (`b0_calendar`, `models/baselines.py`)
+- **Fitting:** for each variety, the median number of days from bloom to the best harvest day across training seasons. For example, about 340 days for Pera.
+- **Prediction:** bloom date + that number of days. Every plot of the variety, in every year, gets the same answer.
+- **Margin:** +72 days. Its errors are large, so it has to wait long to avoid early picks that fail the ratio limit.
+- **What it ignores:** weather, the plot, greening, and the lab samples.
+- **On the variants:** fixed calendar days can't follow a change in maturation speed (`alt_maturation`, 42.0%) or in fruit drop (`alt_drop`, 43.3%).
+
+**B1 — Heat units** (`b1_gdd`, `models/baselines.py`)
+- **Fitting:** for each variety, the median growing degree-days (heat above 12 °C, summed since bloom) reached on the best harvest day in training seasons.
+- **Prediction:** at the forecast date, it adds up the heat observed so far, extends it with the farm's typical weather for the rest of the season, and recommends the first day the total reaches the variety's threshold.
+- **Margin:** +48 days.
+- **What it adds over B0:** warm years and warm farms are harvested earlier.
+- **What it ignores:** the plot's own fruit (samples), greening, nutrition and crop load.
+- **On the variants:** its threshold is tuned to the reference heat-to-maturity relationship, so a faster maturation rule (`alt_maturation`, 26.2%) breaks it. It doesn't model fruit drop, so faster drop also hurts (`alt_drop`, 24.5%).
+
+**B2 — Gradient boosting** (`b2_gbm`, `models/baselines.py`)
+- **What it is:** scikit-learn's `HistGradientBoostingRegressor`, the same algorithm family as LightGBM.
+- **Input features:** a summary of everything known at the forecast date:
+  - all static plot features and the categories (variety, rootstock, region),
+  - heat, water deficit and hot days accumulated so far, and rain in the last 30 days,
+  - projected heat at days 240, 300, 360 and 420 under typical weather,
+  - the latest lab values (weight, juice, Brix, acidity, ratio), the ratio's recent trend, and fruit counts.
+- **Target:** days from the forecast date to the oracle's best day, learned from 30,000 training forecast dates.
+- **Prediction:** forecast date + the predicted days.
+- **Margin:** +33 days.
+- **Strength:** it uses the plot's samples, so its date error is much lower than B0's or B1's.
+- **Weaknesses:**
+  - it predicts a date directly, with no curves, so it can't tell *why* a day is good, can't flag a season with no feasible day, and can't use the expected-value rule,
+  - it learned the reference simulator's input-to-date mapping, so it degrades as much as B1 on the variants (24.0–24.5%).
+
+**B3 — Curve baseline** (`b3_curves`, `models/curve_baseline.py`)
+- **What it models:** the fruit's maturation, like an agronomist would, instead of guessing a date.
+- **Fitting:**
+  - one set of smooth curves per variety against accumulated heat: weight, juice, Brix, acidity and fruit retention (see "B3: curve baseline" above),
+  - six per-plot adjustments: size, maturation speed, juice level, Brix level, acidity level and fruit-drop rate,
+  - priors for those adjustments predicted from the plot's features (greening, leaf N, crop load, age, irrigation…).
+- **Prediction:** at the forecast date, it sets the six adjustments from the plot's lab samples so far, pulled toward the priors, and extends the curves with typical weather. The shared harvest rule then picks the day with the most juice that meets the quality limits.
+- **Margin:** the ratio limit is raised by 1.0 (with the fixed-margin rule).
+- **Why it degrades least on the variants:**
+  - **`alt_maturation`:** the plot's samples reveal the faster maturation, through the "maturation speed" adjustment, and the curves follow (+5.9 points, against +10.1 to +11.2 for B1 and B2).
+  - **`alt_drop`:** fruit counts on marked trees feed the "fruit-drop rate" adjustment (+7.5 points). The variety-level drop curve still comes from the reference, which is why this is B3's hardest variant.
+
+#### What each variant changes (columns of the table)
+
+| Variant | Change from the reference simulator | Effect |
+|---|---|---|
+| `reference` | none; the methods were fitted on it | baseline numbers |
+| `alt_drop` | fruit drop after maturity is twice as fast, and greening increases it more (×5 instead of ×3) | waiting is costlier; every method loses 7.5–11.7 points |
+| `alt_maturation` | heat counted from 10.5 °C instead of 12 °C, faster acidity decline, Brix levels off later | fruit matures earlier than the methods expect; losses of 5.9–11.2 points |
+| `harvest_censored` | samples stop at the grower's usual harvest date, as in real records | almost no change (≤ 0.3 points): most val forecasts come before that date |
+| `late_weight_loss` | fruit loses up to 10% of its weight from dehydration after maturity | small losses (1–2 points): it only costs methods that pick late, which every safety margin makes them do |
+
 ### MaturationNet training runs (val regret on the 300-plot-season subsample)
 
 | Seed | Best val regret | Stopped at epoch |
@@ -224,8 +324,8 @@ Each method is fitted on the reference simulator and scored unchanged on the var
 | 0 | 14.2% | 10 |
 | 1 | 11.3% | 12 |
 | 2 | 13.1% | 14 |
-| 3 | 11.3% | — |
-| 4 | training | — |
+| 3 | 11.3% | 10 |
+| 4 | 12.0% | 24 |
 
 - **Seed spread is large** (11–14%).
 - **Training loss keeps falling** while val regret stalls after 2–4 epochs.

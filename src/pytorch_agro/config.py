@@ -345,6 +345,7 @@ class ModelConfig(_Cfg):
     lambda_count: float = 1.0
     lambda_date: float = 0.2
     lambda_smooth: float = 0.01
+    lambda_correction: float = 1.0
     date_huber_days: float = 7.0
     soft_rule_temperature: float = 0.02
     soft_ratio_scale: float = 0.3

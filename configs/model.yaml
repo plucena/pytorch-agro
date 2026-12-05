@@ -11,6 +11,7 @@ time_frequencies: 8
 lambda_count: 1.0
 lambda_date: 0.2
 lambda_smooth: 0.01
+lambda_correction: 1.0          # hybrid only: penalty on corrections to B3
 date_huber_days: 7.0
 soft_rule_temperature: 0.02     # softmax temperature on log J + log feasibility
 soft_ratio_scale: 0.3

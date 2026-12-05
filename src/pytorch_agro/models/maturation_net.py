@@ -52,6 +52,7 @@ class MaturationNet(nn.Module):
         n_sample_features: int,
         season_days: int,
         cfg: ModelConfig,
+        n_out: int = 10,
     ):
         super().__init__()
         H = cfg.hidden
@@ -70,15 +71,21 @@ class MaturationNet(nn.Module):
 
         n_time = 2 * cfg.time_frequencies
         self.register_buffer("freqs", (2.0 ** torch.arange(cfg.time_frequencies)) * math.pi, persistent=False)
-        self.decoder = _mlp(H + n_time + H, cfg.decoder_hidden, 10, cfg.dropout)
-        # start the free outputs near typical values (juice ~0.45, Brix ~9, acid ~1.2)
-        with torch.no_grad():
-            self.decoder[-1].bias.copy_(torch.tensor([0.0, -6.0, -4.0, 0.0, 0.0, 0.2, 0.0, 0.0, 0.0, 0.0]))
+        self.decoder = _mlp(H + n_time + H, cfg.decoder_hidden, n_out, cfg.dropout)
+        if n_out == 10:
+            # start the free outputs near typical values (juice ~0.45, Brix ~9, acid ~1.2)
+            with torch.no_grad():
+                self.decoder[-1].bias.copy_(torch.tensor([0.0, -6.0, -4.0, 0.0, 0.0, 0.2, 0.0, 0.0, 0.0, 0.0]))
         self.log_sigma_count = nn.Parameter(torch.tensor(-2.0))
 
     # ------------------------------------------------------------------ forward
 
     def forward(self, batch: dict) -> dict[str, torch.Tensor]:
+        out, _ = self.backbone(batch)
+        return self._curves(out)
+
+    def backbone(self, batch: dict) -> tuple[torch.Tensor, torch.Tensor]:
+        """Per-day decoder outputs (B, D, n_out) and the season context (B, 2H) = [static, samples]."""
         static = batch["static"]
         emb = [e(batch["cats"][:, i]) for i, e in enumerate(self.embeddings)]
         h_static = self.static_mlp(torch.cat([static, batch["static_mask"].float(), *emb], dim=-1))
@@ -102,8 +109,8 @@ class MaturationNet(nn.Module):
         ang = t[:, None] * self.freqs[None, :]
         time = torch.cat([torch.sin(ang), torch.cos(ang)], dim=-1).expand(B, D, -1)
         ctx = h_obs.unsqueeze(1).expand(B, D, -1)
-        out = self.decoder(torch.cat([e, time, ctx], dim=-1))  # (B, D, 10)
-        return self._curves(out)
+        out = self.decoder(torch.cat([e, time, ctx], dim=-1))  # (B, D, n_out)
+        return out, torch.cat([h_static, h_obs], dim=-1)
 
     @staticmethod
     def _cum_exclusive(x: torch.Tensor) -> torch.Tensor:
@@ -206,6 +213,8 @@ def compute_loss(
     )
 
     total = loss_quality + cfg.lambda_count * loss_count + cfg.lambda_date * loss_date + cfg.lambda_smooth * smooth
+    if "correction_penalty" in curves:  # hybrid: stay close to B3 unless the data says otherwise
+        total = total + cfg.lambda_correction * curves["correction_penalty"]
     return {
         "total": total,
         "quality": loss_quality.detach(),

@@ -7,6 +7,7 @@ import sys
 import time
 
 import pandas as pd
+import yaml
 from pathlib import Path
 
 from pytorch_agro.config import load_data_config, load_processor_config, load_synth_config, synth_variants
@@ -59,7 +60,7 @@ def _make_method(name: str):
     baselines = {"b0_calendar": CalendarBaseline, "b1_gdd": GddBaseline, "b2_gbm": GbmBaseline, "b3_curves": CurveBaseline}
     if name in baselines:
         return baselines[name]()
-    if name.startswith("maturation_net:"):
+    if name.startswith(("maturation_net:", "hybrid_net:")):
         from pytorch_agro.train import MaturationNetForecaster
 
         return MaturationNetForecaster.load(Path(name.split(":", 1)[1]), load_processor_config("configs/processor.yaml"))
@@ -67,7 +68,7 @@ def _make_method(name: str):
         return OracleCurves()
     if name.startswith("oracle_shift_"):
         return ShiftedOracle(int(name.removeprefix("oracle_shift_")))
-    raise SystemExit(f"unknown method {name!r}; available: {', '.join(BASELINES)}, maturation_net:<checkpoint>, oracle_curves, oracle_shift_<days>")
+    raise SystemExit(f"unknown method {name!r}; available: {', '.join(BASELINES)}, maturation_net:<checkpoint>, hybrid_net:<checkpoint>, oracle_curves, oracle_shift_<days>")
 
 
 def _backtest(args: argparse.Namespace) -> int:
@@ -173,6 +174,9 @@ def _train(args: argparse.Namespace) -> int:
         overrides["max_epochs"] = args.max_epochs
     if args.seed is not None:
         overrides["seed"] = args.seed
+    for pair in args.set or []:
+        key, _, value = pair.partition("=")
+        overrides[key] = yaml.safe_load(value)
     cfg = load_model_config(args.config, overrides)
     tables = SyntheticTables(Path(args.data), load_data_config(args.data_config), processor)
     out = Path(args.out)
@@ -184,7 +188,9 @@ def _train(args: argparse.Namespace) -> int:
         log_file.write(line + "\n")
         log_file.flush()
 
-    forecaster = MaturationNetForecaster(cfg, processor, log=log).fit(tables)
+    forecaster = MaturationNetForecaster(
+        cfg, processor, log=log, kind=args.kind, val_max_plot_seasons=None if args.full_val else 300
+    ).fit(tables)
     forecaster.save(out / "model.pt")
     history_frame(forecaster).to_csv(out / "history.csv", index=False)
     log(f"best val regret {forecaster.best_val_regret_:.4f} (margin {forecaster.val_margin_}); saved {out / 'model.pt'}")
@@ -273,6 +279,9 @@ def build_parser() -> argparse.ArgumentParser:
     t.add_argument("--device", default=None, choices=["cpu", "mps", "cuda"])
     t.add_argument("--max-epochs", type=int, default=None)
     t.add_argument("--seed", type=int, default=None)
+    t.add_argument("--set", action="append", metavar="KEY=VALUE", help="override a model.yaml setting")
+    t.add_argument("--kind", default="net", choices=["net", "hybrid"], help="hybrid: the network corrects B3")
+    t.add_argument("--full-val", action="store_true", help="early-stop on the full val split (default: 300 plot-seasons)")
     t.add_argument("--processor", default="configs/processor.yaml")
     t.add_argument("--data-config", default="configs/data.yaml")
     t.set_defaults(func=_train)

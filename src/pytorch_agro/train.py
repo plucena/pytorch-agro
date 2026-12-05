@@ -20,6 +20,8 @@ from pytorch_agro.data.schema import DAILY_CHANNELS, SAMPLE_FEATURES, STATIC_CAT
 from pytorch_agro.decision.rule import CURVE_KEYS
 from pytorch_agro.evaluate import tune_margin
 from pytorch_agro.models.base import CurvePrediction
+from pytorch_agro.models.curve_baseline import CurveBaseline
+from pytorch_agro.models.hybrid import CUM_GDD, B3Augment, HybridNet
 from pytorch_agro.models.maturation_net import MaturationNet, compute_loss
 
 TENSOR_KEYS = (
@@ -55,7 +57,7 @@ def _to(batch: dict, device: torch.device) -> dict:
 
 
 class MaturationNetForecaster:
-    name = "maturation_net"
+    """kind="net": MaturationNet on its own. kind="hybrid": the network corrects B3 (milestone 7b)."""
 
     def __init__(
         self,
@@ -63,7 +65,14 @@ class MaturationNetForecaster:
         processor: ProcessorConfig,
         log: Callable[[str], None] = print,
         val_max_plot_seasons: int | None = 300,
+        kind: str = "net",
     ):
+        if kind not in ("net", "hybrid"):
+            raise ValueError(kind)
+        self.kind = kind
+        self.name = "maturation_net" if kind == "net" else "hybrid_net"
+        self.b3 = None
+        self._b3_cache: dict = {}
         self.cfg = cfg
         self.processor = processor
         self.log = log
@@ -77,18 +86,32 @@ class MaturationNetForecaster:
     def _build(self, tables: SyntheticTables) -> None:
         norm_path = Path(tables.root) / "normalizer.json"
         self.normalizer = Normalizer.load(norm_path) if norm_path.exists() else fit_normalizer(tables)
-        n = self.normalizer
         self.season_days = tables.season_days
-        self.model = MaturationNet(
+        if self.kind == "hybrid" and self.b3 is None:
+            t0 = time.time()
+            self.b3 = CurveBaseline().fit(tables)
+            self.log(f"fitted B3 on train in {time.time() - t0:.0f} s")
+        self.model = self._new_model()
+        train = tables.plots[tables.plots["split"] == "train"]
+        self.default_fruits_ = float((train["trees_per_ha"] * train["crop_load_fruits_per_tree"]).median())
+
+    def _new_model(self) -> MaturationNet:
+        n = self.normalizer
+        args = dict(
             n_static=len(n.static_mean),
             vocab_sizes=[len(n.vocab[c]) for c in STATIC_CATEGORICAL],
             n_daily=len(DAILY_CHANNELS),
             n_sample_features=len(SAMPLE_FEATURES),
-            season_days=tables.season_days,
+            season_days=self.season_days,
             cfg=self.cfg,
         )
-        train = tables.plots[tables.plots["split"] == "train"]
-        self.default_fruits_ = float((train["trees_per_ha"] * train["crop_load_fruits_per_tree"]).median())
+        if self.kind == "net":
+            return MaturationNet(**args)
+        return HybridNet(**args, prior_sd=self.b3.prior_sd_, cum_gdd_mean=float(n.daily_mean[CUM_GDD]),
+                         cum_gdd_std=float(n.daily_std[CUM_GDD]))  # fmt: skip
+
+    def _wrap(self, dataset, tables):
+        return B3Augment(dataset, self.b3, tables, self._b3_cache) if self.kind == "hybrid" else dataset
 
     @property
     def device(self) -> torch.device:
@@ -104,8 +127,8 @@ class MaturationNetForecaster:
         model = self.model.to(self.device)
         target_std = torch.tensor(self.normalizer.sample_std[:4], dtype=torch.float32, device=self.device)
 
-        train_ds = IssueDataset(tables, "train", self.normalizer, mode="random_issue", scenario="random",
-                                seed=self.cfg.seed)  # fmt: skip
+        train_ds = self._wrap(IssueDataset(tables, "train", self.normalizer, mode="random_issue",
+                                           scenario="random", seed=self.cfg.seed), tables)  # fmt: skip
         loader = DataLoader(train_ds, batch_size=self.cfg.batch_size, shuffle=True, collate_fn=collate_issues,
                             generator=torch.Generator().manual_seed(self.cfg.seed))  # fmt: skip
         opt = torch.optim.AdamW(model.parameters(), lr=self.cfg.learning_rate, weight_decay=self.cfg.weight_decay)
@@ -114,6 +137,11 @@ class MaturationNetForecaster:
 
         best = (np.inf, None, 0.0)
         bad = 0
+        if self.kind == "hybrid":  # the untrained hybrid is exactly B3: never return anything worse on val
+            regret, margin = self._val_regret(tables, val_issues)
+            best = (regret, copy.deepcopy(model.state_dict()), margin)
+            self.history.append({"epoch": 0, "val_regret": regret, "val_margin": margin})
+            self.log(f"epoch=0 (B3) val_regret={regret:.4f} val_margin={margin}")
         for epoch in range(self.cfg.max_epochs):
             t0 = time.time()
             train_ds.set_epoch(epoch)
@@ -176,8 +204,8 @@ class MaturationNetForecaster:
         n = len(issues)
         out = {k: np.empty((n, len(days)), dtype=np.float32) for k in CURVE_KEYS}
         fruits = np.empty(n)
-        loader = DataLoader(IssueFrameDataset(tables, issues, self.normalizer, scenario), batch_size=256,
-                            collate_fn=collate_issues)  # fmt: skip
+        dataset = self._wrap(IssueFrameDataset(tables, issues, self.normalizer, scenario), tables)
+        loader = DataLoader(dataset, batch_size=256, collate_fn=collate_issues)
         pos = 0
         for batch in loader:
             b = len(batch["ps_id"])
@@ -200,6 +228,8 @@ class MaturationNetForecaster:
                 "model_config": self.cfg.model_dump(mode="json"),
                 "normalizer": {k: (v.tolist() if isinstance(v, np.ndarray) else v) for k, v in self.normalizer.__dict__.items()},
                 "season_days": self.season_days,
+                "kind": self.kind,
+                "b3": self.b3,
                 "default_fruits": self.default_fruits_,
                 "best_val_regret": getattr(self, "best_val_regret_", None),
                 "val_margin": getattr(self, "val_margin_", None),
@@ -212,19 +242,13 @@ class MaturationNetForecaster:
     def load(cls, path: Path, processor: ProcessorConfig, log: Callable[[str], None] = print) -> MaturationNetForecaster:
         ckpt = torch.load(path, map_location="cpu", weights_only=False)
         cfg = ModelConfig.model_validate(ckpt["model_config"])
-        self = cls(cfg, processor, log=log)
+        self = cls(cfg, processor, log=log, kind=ckpt.get("kind", "net"))
+        self.b3 = ckpt.get("b3")
         raw = ckpt["normalizer"]
         arrays = {k: np.asarray(v, dtype=np.float32) for k, v in raw.items() if k.endswith(("_mean", "_std"))}
         self.normalizer = Normalizer(**arrays, vocab=raw["vocab"], fitted_on=raw["fitted_on"])
         self.season_days = ckpt["season_days"]
-        self.model = MaturationNet(
-            n_static=len(self.normalizer.static_mean),
-            vocab_sizes=[len(self.normalizer.vocab[c]) for c in STATIC_CATEGORICAL],
-            n_daily=len(DAILY_CHANNELS),
-            n_sample_features=len(SAMPLE_FEATURES),
-            season_days=self.season_days,
-            cfg=cfg,
-        )
+        self.model = self._new_model()
         self.model.load_state_dict(ckpt["state_dict"])
         self.default_fruits_ = ckpt["default_fruits"]
         self.best_val_regret_ = ckpt["best_val_regret"]
