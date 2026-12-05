@@ -62,7 +62,7 @@ class ForecastPanelTests(ForecastTestCase):
         r = self.client.get(reverse("forecast_panel", args=[ps.ps_id]))
         self.assertEqual(r.status_code, 200)
         self.assertEqual(r.context["f"].tau_day, ps.issue_dates.order_by("issue_idx").first().tau_day)
-        self.assertContains(r, 'id="forecast-charts"')
+        self.assertContains(r, 'id="forecast-charts-')
         self.assertNotContains(r, "<html")
 
     def test_panel_counts_only_samples_known_at_the_forecast_date(self):

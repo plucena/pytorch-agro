@@ -48,7 +48,7 @@ class BatchRunTests(ForecastTestCase):
         run = PredictionRun.objects.get()
         page = self.client.get(reverse("run_detail", args=[run.pk]))
         self.assertContains(page, "Mean regret")
-        self.assertContains(page, 'id="run-charts"')
+        self.assertContains(page, 'id="run-charts-')
         rows = list(csv.reader(io.StringIO(b"".join(self.client.get(reverse("run_csv", args=[run.pk])).streaming_content).decode())))
         self.assertEqual(rows[0][0], "ps_id")
         self.assertEqual(len(rows) - 1, run.n_issues)

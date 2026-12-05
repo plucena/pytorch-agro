@@ -1,0 +1,21 @@
+{% extends "base.html" %}
+{% block title %}Farm simulation{% endblock %}
+{% block content %}
+<section class="hero">
+  <h1>Farm simulation</h1>
+  <p>Pick a farm, then a date to play "today": every plot on the farm is forecast with only the data known by that day.</p>
+</section>
+<form class="filters" method="get">
+  <input type="search" name="q" value="{{ q }}" placeholder="Search farm id…">
+  <select name="region" onchange="this.form.submit()"><option value="">Any region</option>
+    {% for r in regions %}<option value="{{ r }}" {% if r == region %}selected{% endif %}>{{ r }}</option>{% endfor %}</select>
+  <button type="submit" class="chip">filter</button>
+</form>
+<table class="data">
+  <thead><tr><th>Farm</th><th>Region</th><th>Cohort</th><th class="num">Plot-seasons</th><th>First bloom</th><th class="num">Altitude</th></tr></thead>
+  <tbody>{% for f in farms %}
+    <tr><td><a href="{% url 'farm_detail' f.farm_id %}">{{ f.farm_id }}</a></td><td>{{ f.region }}</td><td>{{ f.cohort }}</td>
+      <td class="num">{{ f.n }}</td><td>{{ f.first_bloom|date:"Y-m-d" }}</td><td class="num">{{ f.altitude_m|floatformat:0 }} m</td></tr>
+  {% empty %}<tr><td colspan="6" class="muted">No farm matches.</td></tr>{% endfor %}</tbody>
+</table>
+{% endblock %}

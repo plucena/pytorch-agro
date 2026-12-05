@@ -1,0 +1,32 @@
+{% extends "base.html" %}
+{% block title %}Farm {{ farm.farm_id }}{% endblock %}
+{% block content %}
+<p class="crumbs"><a href="{% url 'farm_list' %}">Farm simulation</a> / {{ farm.farm_id }}</p>
+<section class="hero">
+  <h1>Farm {{ farm.farm_id }} · {{ farm.region }}</h1>
+  <p>{{ farm.lat|floatformat:3 }}, {{ farm.lon|floatformat:3 }} · {{ farm.altitude_m|floatformat:0 }} m · cohort {{ farm.cohort }} ·
+     soil: sand {{ farm.sand_pct|floatformat:0 }}%, pH {{ farm.ph_cacl2|floatformat:1 }}</p>
+</section>
+<article class="card">
+  <form id="farm-controls" class="forecast-controls" hx-get="{% url 'farm_results' farm.farm_id %}" hx-target="#farm-results"
+        hx-trigger="change" hx-indicator="#farm-results">
+    <div class="options-row">
+      <label class="date-pick"><strong>Today is</strong>
+        <input id="sim-date" type="date" name="date" value="{{ start|date:'Y-m-d' }}" min="{{ lo|date:'Y-m-d' }}" max="{{ hi|date:'Y-m-d' }}"></label>
+      <span class="segmented" role="radiogroup" aria-label="Decision rule">
+        <label><input type="radio" name="mode" value="fixed" {% if initial_mode == "fixed" %}checked{% endif %}> Fixed safety margin</label>
+        <label><input type="radio" name="mode" value="ev" {% if initial_mode == "ev" %}checked{% endif %}> Expected value + date range</label>
+      </span>
+      <label class="toggle"><input type="hidden" name="truth" value="0"><input type="checkbox" name="truth" value="1" checked>
+        Show the truth <span class="muted">(synthetic only)</span></label>
+    </div>
+    <p class="muted">Dates with something to show: {{ lo|date:"Y-m-d" }} to {{ hi|date:"Y-m-d" }}. Seasons that bloom after the chosen date are hidden.</p>
+  </form>
+  <script>
+    function setSimDate(d) { document.getElementById('sim-date').value = d; htmx.trigger('#farm-controls', 'change'); }
+  </script>
+</article>
+<div id="farm-results" hx-get="{% url 'farm_results' farm.farm_id %}?date={{ start|date:'Y-m-d' }}&mode={{ initial_mode }}" hx-trigger="load">
+  <p class="muted loading">Simulating the farm… (the first forecast after the server starts takes about 20 s)</p>
+</div>
+{% endblock %}

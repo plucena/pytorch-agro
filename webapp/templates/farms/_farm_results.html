@@ -1,0 +1,56 @@
+<div class="sim-nav">
+  <button type="button" class="chip" onclick="setSimDate('{{ prev|date:'Y-m-d' }}')">← 14 days</button>
+  <strong>Today: {{ sim.today|date:"l j F Y" }}</strong>
+  <button type="button" class="chip" onclick="setSimDate('{{ next|date:'Y-m-d' }}')">14 days →</button>
+  {% if changed %}<span class="badge custom">custom limits: {{ changed|join:", " }}</span>{% endif %}
+</div>
+
+<div class="grid three">
+  <article class="card"><h2>Active seasons</h2><p class="stat">{{ sim.active|length }}</p>
+    <p class="muted">plot-seasons in their harvest window today{% if sim.hidden_future %}; {{ sim.hidden_future }} later season{{ sim.hidden_future|pluralize }} not shown yet{% endif %}</p></article>
+  <article class="card"><h2>Next harvest</h2>
+    {% if sim.next_pick %}<p class="stat">{{ sim.next_pick.forecast.recommended_date|date:"j M" }}</p>
+      <p class="muted">{{ sim.next_pick.ps.plot_id }} ({{ sim.next_pick.ps.variety }}), in {{ sim.next_pick.days_to_pick }} days ·
+        average expected juice {{ sim.mean_juice_t_ha|floatformat:1 }} t/ha per plot</p>
+    {% else %}<p class="stat">—</p><p class="muted">no active plot is expected to meet the quality limits</p>{% endif %}</article>
+  <article class="card"><h2>Data known today</h2>
+    <p class="muted">Weather observed through {{ sim.weather_known_through|date:"j M Y" }}, then historical scenarios; lab results
+      whose report had arrived by today; the latest Huanglongbing (HLB) survey and crop-load estimates.</p></article>
+</div>
+
+{% if calendar %}<article class="card wide">{{ calendar|safe }}</article>{% endif %}
+
+<article class="card wide">
+  <h2>Plots on {{ sim.today|date:"Y-m-d" }}</h2>
+  <div class="table-scroll"><table class="data compact">
+    <thead><tr><th>Plot-season</th><th>Variety</th><th class="num">Days since bloom</th><th class="num">Heat (GDD)</th>
+      <th class="num">Samples known</th><th>Latest lab result</th><th>Recommended harvest</th><th class="num">In (days)</th>
+      <th class="num">Juice</th>{% if mode == "ev" %}<th>Best day, 80% range</th>{% endif %}
+      {% if truth %}<th>True best day</th><th class="num">Regret</th>{% endif %}<th></th></tr></thead>
+    <tbody>{% for s in sim.seasons %}
+      <tr class="{% if s.state == 'closed' %}closed{% endif %}">
+        <td class="nowrap"><a href="{% url 'plot_detail' s.ps.ps_id %}">{{ s.ps.ps_id }}</a></td>
+        <td class="nowrap">{{ s.ps.variety }}<br><span class="muted">HLB {% widthratio s.ps.hlb_incidence 1 100 %}%</span></td>
+        <td class="num">{{ s.tau }}</td>
+        <td class="num">{{ s.cum_gdd|floatformat:0 }}</td>
+        <td class="num">{{ s.samples_known }}</td>
+        <td class="nowrap">{% if s.last_sample %}{{ s.last_sample.date|date:"j M" }}<br><span class="muted">ratio {{ s.last_sample.ratio|floatformat:1|default:"—" }} · Brix {{ s.last_sample.brix|floatformat:1|default:"—" }}</span>{% else %}<span class="muted">none yet</span>{% endif %}</td>
+        {% if s.state == "closed" %}
+          <td colspan="{% if mode == 'ev' %}4{% else %}3{% endif %}" class="muted">harvest window over</td>
+          {% if truth %}<td></td><td></td>{% endif %}<td></td>
+        {% else %}
+          <td class="nowrap">{% if s.forecast.status == "feasible" %}<strong>{{ s.forecast.recommended_date|date:"D j M Y" }}</strong>
+              {% else %}<span class="bad">no feasible day</span> <span class="muted">(least bad {{ s.forecast.recommended_date|date:"j M" }})</span>{% endif %}</td>
+          <td class="num nowrap">{{ s.days_to_pick }}</td>
+          <td class="num nowrap">{% widthratio s.forecast.value 1000 1 %} t/ha</td>
+          {% if mode == "ev" %}<td class="nowrap">{{ s.range_dates.0|date:"j M" }} – {{ s.range_dates.1|date:"j M" }}</td>{% endif %}
+          {% if truth %}<td class="nowrap">{% if s.truth_date %}{{ s.truth_date|date:"j M" }}{% else %}<span class="muted">none feasible</span>{% endif %}</td>
+            <td class="num">{% if s.truth.regret is not None %}{% widthratio s.truth.regret 1 100 %}%{% else %}—{% endif %}</td>{% endif %}
+          <td class="nowrap"><a href="{% url 'plot_detail' s.ps.ps_id %}?tau={{ s.tau }}&mode={{ mode }}">curves →</a></td>
+        {% endif %}
+      </tr>
+    {% empty %}<tr><td colspan="12" class="muted">No season of this farm has bloomed by this date.</td></tr>{% endfor %}</tbody>
+  </table></div>
+</article>
+
+{% if weather %}<article class="card wide">{{ weather|safe }}</article>{% endif %}

@@ -82,7 +82,7 @@ class ListPageTests(ImportedDataTestCase):
     def test_list_shows_all_and_filters(self):
         r = self.client.get(reverse("plot_list"))
         self.assertContains(r, f"<strong>{len(self.test_rows)}</strong>")
-        self.assertContains(r, 'id="farm-map"')
+        self.assertContains(r, 'id="farm-map-')
         variety = self.test_rows["variety"].iloc[0]
         r = self.client.get(reverse("plot_list"), {"variety": variety})
         self.assertContains(r, f"<strong>{(self.test_rows['variety'] == variety).sum()}</strong>")
@@ -120,7 +120,7 @@ class DetailPageTests(ImportedDataTestCase):
         ps = PlotSeason.objects.first()
         r = self.client.get(reverse("plot_detail", args=[ps.ps_id]))
         self.assertEqual(r.status_code, 200)
-        for marker in ('id="sample-charts"', 'id="weather-charts"', "Forecast dates", ps.variety):
+        for marker in ('id="sample-charts-', 'id="weather-charts-', "Forecast dates", ps.variety):
             self.assertContains(r, marker)
         self.assertNotContains(r, ">nan<")
         self.assertEqual(len(r.context["issue_dates"]), ps.issue_dates.count())

@@ -33,6 +33,7 @@
   </article>
   <article class="card">
     <h2>Farm and soil</h2>
+    <p><a href="{% url 'farm_detail' farm.farm_id %}{% if issue_dates %}?date={{ issue_dates.0.issue_date|date:'Y-m-d' }}{% endif %}">Simulate the whole farm on this season's first forecast date →</a></p>
     <dl class="kv">
       <dt>Location</dt><dd>{{ farm.lat|floatformat:3 }}, {{ farm.lon|floatformat:3 }} · {{ farm.altitude_m|floatformat:0 }} m</dd>
       <dt>Texture</dt><dd>sand {{ farm.sand_pct|floatformat:0 }}%, clay {{ farm.clay_pct|floatformat:0 }}%</dd>

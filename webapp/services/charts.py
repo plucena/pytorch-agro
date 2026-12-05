@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import uuid
 from collections.abc import Sequence
 
 import numpy as np
@@ -27,7 +28,14 @@ LAYOUT = dict(
 
 
 def _html(fig: go.Figure, div_id: str) -> str:
-    return fig.to_html(full_html=False, include_plotlyjs=False, config=CONFIG, div_id=div_id)
+    """The chart's HTML, with a fresh element id on every render.
+
+    HTMX "settles" a swap by giving a new element the old element's classes when both share an id, then
+    restoring the new element's own classes about 20 ms later. That restore removes the `js-plotly-plot`
+    class Plotly has just added, and every Plotly layout rule depends on it: titles, axis labels,
+    legends and the toolbar then fall outside the chart. A unique id keeps HTMX from pairing the two.
+    """
+    return fig.to_html(full_html=False, include_plotlyjs=False, config=CONFIG, div_id=f"{div_id}-{uuid.uuid4().hex[:8]}")
 
 
 def farm_map(farms: Sequence[dict]) -> str:
@@ -281,3 +289,67 @@ def run_charts(breakdowns: dict) -> str:
         fig.update_yaxes(title_text="regret (%)" if c == 1 else None, rangemode="tozero", row=1, col=c)
     fig.update_layout(**{**LAYOUT, "margin": dict(l=50, r=20, t=60, b=50)}, height=380)
     return _html(fig, "run-charts")
+
+
+def farm_calendar(sim) -> str:
+    """Farm harvest calendar on the simulated date: one row per active plot-season."""
+    rows = [s for s in sim.active if s.forecast is not None]
+    fig = go.Figure()
+    if not rows:
+        return ""
+    labels = [f"{s.ps.plot_id.split('-')[-1]} · {s.ps.variety} {s.ps.crop_year}" for s in rows]
+    today = pd.Timestamp(sim.today)
+    starts = [s.forecast.bloom_date + pd.Timedelta(days=s.forecast.window_start) for s in rows]
+    ends = [s.forecast.bloom_date + pd.Timedelta(days=s.forecast.processor["season_end_days"]) for s in rows]
+    # candidate window: from today + booking lead to the end of the season
+    fig.add_trace(go.Bar(y=labels, x=[(e - st).days * 86400000 for st, e in zip(starts, ends)], base=starts,
+                         orientation="h", marker_color="rgba(138,148,163,0.18)", name="candidate days",
+                         hovertemplate="candidate days %{base|%Y-%m-%d} – %{x}<extra></extra>"))  # fmt: skip
+    if sim.mode == "ev":
+        lo = [s.forecast.date_of(s.forecast.ev.date_quantiles[0]) for s in rows]
+        hi = [s.forecast.date_of(s.forecast.ev.date_quantiles[2]) for s in rows]
+        fig.add_trace(go.Bar(y=labels, x=[(h - l).days * 86400000 for l, h in zip(lo, hi)], base=lo, orientation="h",
+                             marker_color="rgba(242,140,40,0.35)", name="best day, 80% range",
+                             customdata=[[l.strftime("%Y-%m-%d"), h.strftime("%Y-%m-%d")] for l, h in zip(lo, hi)],
+                             hovertemplate="best day likely %{customdata[0]} – %{customdata[1]}<extra></extra>"))  # fmt: skip
+    rec = [s.forecast.recommended_date for s in rows]
+    status = [s.forecast.status for s in rows]
+    fig.add_trace(go.Scatter(
+        y=labels, x=rec, mode="markers", name="recommended harvest",
+        marker=dict(size=15, symbol=["star" if st == "feasible" else "x" for st in status],
+                    color=[ORANGE if st == "feasible" else "#b42318" for st in status], line=dict(width=1, color="white")),
+        customdata=[[d.strftime("%Y-%m-%d"), (d - today).days, st, s.forecast.value / 1000]
+                    for d, st, s in zip(rec, status, rows)],
+        hovertemplate="%{customdata[0]} (in %{customdata[1]} days)<br>%{customdata[2]} · %{customdata[3]:.1f} t/ha<extra></extra>",
+    ))  # fmt: skip
+    truths = [(lab, s.forecast.bloom_date + pd.Timedelta(days=s.truth.t_star_day)) for lab, s in zip(labels, rows)
+              if s.truth is not None and s.truth.status == "feasible"]  # fmt: skip
+    if truths:
+        fig.add_trace(go.Scatter(y=[t[0] for t in truths], x=[t[1] for t in truths], mode="markers",
+                                 name="true best day (synthetic)",
+                                 marker=dict(size=11, symbol="diamond", color=TRUTH, line=dict(width=1, color="white")),
+                                 hovertemplate="true best day %{x|%Y-%m-%d}<extra></extra>"))  # fmt: skip
+    fig.add_vline(x=today, line=dict(color="#1f2933", dash="dash", width=1.2))
+    fig.add_annotation(x=today, y=1.02, yref="paper", text="today", showarrow=False, font=dict(size=11))
+    fig.update_xaxes(type="date", title_text="date")
+    fig.update_yaxes(autorange="reversed")
+    fig.update_layout(**{**LAYOUT, "margin": dict(l=150, r=20, t=50, b=50)}, barmode="overlay",
+                      height=140 + 55 * len(rows), title="Harvest calendar", legend=dict(orientation="h", y=-0.25))
+    return _html(fig, "farm-calendar")
+
+
+def farm_weather(weather: pd.DataFrame) -> str:
+    """The farm's observed weather for the last few months (through yesterday)."""
+    if weather is None or weather.empty:
+        return ""
+    fig = make_subplots(specs=[[{"secondary_y": True}]])
+    fig.add_trace(go.Bar(x=weather["date"], y=weather["rain_mm"], name="rain (mm)", marker_color=BLUE,
+                         hovertemplate="%{x|%Y-%m-%d}: %{y:.1f} mm<extra></extra>"), secondary_y=False)  # fmt: skip
+    fig.add_trace(go.Scatter(x=weather["date"], y=weather["tmean"], name="mean temperature (°C)",
+                             line=dict(color=ORANGE, width=2),
+                             hovertemplate="%{x|%Y-%m-%d}: %{y:.1f} °C<extra></extra>"), secondary_y=True)  # fmt: skip
+    fig.update_yaxes(title_text="mm/day", secondary_y=False)
+    fig.update_yaxes(title_text="°C", secondary_y=True, tickformat=".0f", showgrid=False)
+    fig.update_layout(**{**LAYOUT, "margin": dict(l=50, r=50, t=50, b=40)}, height=280,
+                      title=f"Observed weather, last {len(weather)} days", legend=dict(orientation="h", y=-0.2))
+    return _html(fig, "farm-weather")
