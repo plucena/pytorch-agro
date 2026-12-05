@@ -42,14 +42,26 @@ def hlb_bucket(hlb: np.ndarray) -> np.ndarray:
     return out
 
 
+def decision_processor(processor: ProcessorConfig, ratio_margin: float) -> ProcessorConfig:
+    """Limits a method decides with: the real ratio limit raised by a safety margin."""
+    return processor.model_copy(update={"ratio_min": processor.ratio_min + ratio_margin})
+
+
 def score_issues(
     issues: pd.DataFrame,
     prediction: CurvePrediction | DatePrediction,
     table: CurveTable,
     true_fruits_per_ha: pd.Series,
     processor: ProcessorConfig,
+    margin: float = 0.0,
 ) -> pd.DataFrame:
-    """Per-issue metrics. `issues` must carry the oracle columns (t_star_day, oracle_status, j_star)."""
+    """Per-issue metrics. `issues` must carry the oracle columns (t_star_day, oracle_status, j_star).
+
+    margin: the method's safety margin. For curve predictions it raises the ratio limit the method
+    decides with; for date predictions it is a number of days added to the date. Scoring always
+    uses the processor's real limits.
+    """
+    decide_with = decision_processor(processor, margin)
     n = len(issues)
     out = issues.reset_index(drop=True).copy()
     days = table.days
@@ -73,7 +85,7 @@ def score_issues(
 
         if is_curve:
             pc = {k: v[sl] for k, v in prediction.curves.items()}
-            dec = decide(pc, prediction.fruits_per_ha[sl], days, tau, processor)
+            dec = decide(pc, prediction.fruits_per_ha[sl], days, tau, decide_with)
             pred_day[sl], pred_status[sl] = dec.day, dec.status
             window = (days[None, :] >= (tau + processor.booking_lead_days)[:, None]) & (
                 days[None, :] <= processor.season_end_days
@@ -83,7 +95,7 @@ def score_issues(
                 curve_rmse[k][sl] = np.sqrt(np.nanmean(err**2, axis=1))
         else:
             earliest = tau + processor.booking_lead_days
-            pred_day[sl] = np.clip(prediction.day[sl], earliest, processor.season_end_days)
+            pred_day[sl] = np.clip(np.rint(prediction.day[sl] + margin), earliest, processor.season_end_days)
             pred_status[sl] = FEASIBLE
 
         col = np.clip(pred_day[sl] - days[0], 0, len(days) - 1)
@@ -215,14 +227,44 @@ def write_report(out_dir: Path, method: str, split: str, scored: pd.DataFrame, m
     return path
 
 
-def backtest(tables, forecaster, split: str, processor: ProcessorConfig) -> pd.DataFrame:
-    """Run a method on every scheduled issue date of a split and score it."""
+RATIO_MARGINS = tuple(np.round(np.arange(0.0, 3.01, 0.25), 2))
+DAY_OFFSETS = tuple(range(0, 91, 3))
+
+
+def predict_split(tables, forecaster, split: str):
     if tables.curves is None:
         raise ValueError("backtest needs curves.parquet (load tables with load_curves=True)")
     issues = tables.issues[tables.issues["split"] == split].reset_index(drop=True)
     if issues.empty:
         raise ValueError(f"split {split!r} has no issue dates")
-    prediction = forecaster.predict(tables, issues)
-    truth = pd.read_parquet(tables.root / "truth.parquet", columns=["ps_id", "fruits_per_ha"]).set_index("ps_id")
-    scored = score_issues(issues, prediction, tables.curves, truth["fruits_per_ha"], processor)
+    return issues, forecaster.predict(tables, issues)
+
+
+def _true_fruits(tables) -> pd.Series:
+    return pd.read_parquet(tables.root / "truth.parquet", columns=["ps_id", "fruits_per_ha"]).set_index("ps_id")[
+        "fruits_per_ha"
+    ]
+
+
+def tune_margin(tables, issues, prediction, processor: ProcessorConfig) -> tuple[float, pd.DataFrame]:
+    """Pick the safety margin with the lowest mean regret (use on val only)."""
+    grid = RATIO_MARGINS if isinstance(prediction, CurvePrediction) else DAY_OFFSETS
+    fruits = _true_fruits(tables)
+    rows = []
+    for m in grid:
+        s = summarize(score_issues(issues, prediction, tables.curves, fruits, processor, margin=float(m))).iloc[0]
+        rows.append({"margin": float(m), "regret_mean": s["regret_mean"], "violation_rate": s["violation_rate"]})
+    table = pd.DataFrame(rows)
+    return float(table.loc[table["regret_mean"].idxmin(), "margin"]), table
+
+
+def backtest(
+    tables, forecaster, split: str, processor: ProcessorConfig, margin: float = 0.0, prediction=None
+) -> pd.DataFrame:
+    """Run a method on every scheduled issue date of a split and score it."""
+    if prediction is None:
+        issues, prediction = predict_split(tables, forecaster, split)
+    else:
+        issues = tables.issues[tables.issues["split"] == split].reset_index(drop=True)
+    scored = score_issues(issues, prediction, tables.curves, _true_fruits(tables), processor, margin=margin)
     return attach_breakdown_columns(scored, tables.plots)

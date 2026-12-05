@@ -52,6 +52,12 @@ This scores the method on every issue date of the split and writes `REPORT.md`, 
 - **Metrics:** regret against the oracle, quality-limit violations, "no feasible date" flags, date error and curve error.
 - **Breakdowns:** lead time, variety, region, greening (HLB) level and farm cohort.
 - **Test splits:** these are refused unless you pass `--final`.
+- **Baselines:**
+  - `b0_calendar`: days from bloom, per variety,
+  - `b1_gdd`: a heat-unit (GDD) threshold,
+  - `b2_gbm`: gradient boosting that predicts the date directly,
+  - `b3_curves`: per-variety curves adjusted with each plot's samples.
+- **`--tune-margin`:** picks each method's safety margin on val.
 - **Reference methods:** `oracle_curves` and `oracle_shift_<days>` read the hidden truth. They exist only to check the scoring.
 
 ## Configuration
