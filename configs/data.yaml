@@ -1,0 +1,12 @@
+# Split settings (ARCH.md §4). Issue schedule and availability settings arrive with milestone 3.
+cohorts: {A: 0.70, B: 0.15, C: 0.15}
+cohort_use:
+  A: [train, val, test]
+  B: [val, test]
+  C: [test]
+ood_region: triangulo_mineiro     # held out of every cohort; its farms appear only in test-ood
+crop_years:
+  train: [2010, 2018]
+  val: [2020, 2020]
+  test: [2022, 2024]
+embargo: [2019, 2021]

@@ -1,0 +1,172 @@
+# Synthetic data generator — reference simulator (ARCH.md §3).
+# Variants (§3.6) are deep-merged overrides listed under `variants:`.
+
+version: v0.1
+seed: 42
+n_farms: 300
+plots_per_farm: [2, 6]          # inclusive range
+crop_years: [2010, 2024]        # inclusive; crop year = year of the bloom
+weather_dates: ["2010-01-01", "2026-12-31"]
+season_days: 480                # curves run from bloom (day 0) to bloom + season_days
+curve_start_day: 100            # first day stored in curves.parquet (issue dates start later)
+tree_age_range: [3, 25]         # plot-seasons outside this age range are not generated
+planting_years: [1990, 2016]
+observe_retention: true
+
+regions:
+  norte:             {share: 0.20, lat: [-21.0, -20.3], lon: [-49.0, -48.0], alt: [500, 650], temp_offset: 0.5,  rain_factor: 1.00, dry_season_rain_factor: 0.9, irrigated_share: 0.45, hlb_initial: 0.03, hlb_growth: 0.25}
+  noroeste:          {share: 0.12, lat: [-21.2, -20.2], lon: [-50.8, -49.3], alt: [400, 550], temp_offset: 1.0,  rain_factor: 0.92, dry_season_rain_factor: 0.8, irrigated_share: 0.55, hlb_initial: 0.01, hlb_growth: 0.15}
+  centro:            {share: 0.25, lat: [-22.2, -21.3], lon: [-48.8, -47.8], alt: [550, 750], temp_offset: 0.0,  rain_factor: 1.00, dry_season_rain_factor: 1.0, irrigated_share: 0.25, hlb_initial: 0.06, hlb_growth: 0.35}
+  sul:               {share: 0.13, lat: [-22.8, -22.2], lon: [-47.8, -46.8], alt: [550, 750], temp_offset: -0.3, rain_factor: 1.05, dry_season_rain_factor: 1.2, irrigated_share: 0.20, hlb_initial: 0.05, hlb_growth: 0.30}
+  sudoeste:          {share: 0.18, lat: [-23.8, -22.8], lon: [-49.3, -48.0], alt: [550, 800], temp_offset: -0.2, rain_factor: 1.08, dry_season_rain_factor: 1.8, irrigated_share: 0.10, hlb_initial: 0.02, hlb_growth: 0.20}
+  triangulo_mineiro: {share: 0.12, lat: [-20.2, -19.0], lon: [-50.0, -48.0], alt: [550, 850], temp_offset: 0.3,  rain_factor: 1.05, dry_season_rain_factor: 0.7, irrigated_share: 0.50, hlb_initial: 0.005, hlb_growth: 0.10}
+
+varieties:
+  Hamlin:       {group: early, share: 0.15, gdd_maturity: 3050, wmax_g: 170, juice_peak: 0.52, brix_max: 11.5, acid_final: 0.65, fruits_per_tree: 650}
+  Westin:       {group: early, share: 0.08, gdd_maturity: 3100, wmax_g: 180, juice_peak: 0.53, brix_max: 11.6, acid_final: 0.70, fruits_per_tree: 600}
+  Rubi:         {group: early, share: 0.07, gdd_maturity: 3100, wmax_g: 160, juice_peak: 0.52, brix_max: 11.8, acid_final: 0.70, fruits_per_tree: 620}
+  Pera:         {group: mid,   share: 0.35, gdd_maturity: 3550, wmax_g: 160, juice_peak: 0.55, brix_max: 12.0, acid_final: 0.85, fruits_per_tree: 600}
+  Valencia:     {group: late,  share: 0.20, gdd_maturity: 4050, wmax_g: 190, juice_peak: 0.56, brix_max: 12.3, acid_final: 0.90, fruits_per_tree: 550}
+  Natal:        {group: late,  share: 0.10, gdd_maturity: 4100, wmax_g: 180, juice_peak: 0.55, brix_max: 12.3, acid_final: 0.90, fruits_per_tree: 550}
+  Folha_Murcha: {group: late,  share: 0.05, gdd_maturity: 4250, wmax_g: 200, juice_peak: 0.54, brix_max: 12.5, acid_final: 0.95, fruits_per_tree: 500}
+
+rootstocks:
+  Rangpur:   {share: 0.45, maturity_factor: 0.97, size_factor: 1.00, brix_offset: -0.2, load_factor: 1.05, drought_tolerance: 0.8}
+  Swingle:   {share: 0.30, maturity_factor: 1.03, size_factor: 1.03, brix_offset: 0.2,  load_factor: 0.95, drought_tolerance: 0.3}
+  Sunki:     {share: 0.15, maturity_factor: 1.01, size_factor: 1.00, brix_offset: 0.1,  load_factor: 1.00, drought_tolerance: 0.5}
+  Cleopatra: {share: 0.10, maturity_factor: 1.04, size_factor: 0.97, brix_offset: 0.3,  load_factor: 0.90, drought_tolerance: 0.5}
+
+weather:
+  monthly_rain_mm:  [260, 200, 170, 80, 60, 30, 20, 25, 60, 130, 170, 240]
+  monthly_wet_frac: [0.55, 0.50, 0.45, 0.25, 0.20, 0.12, 0.08, 0.10, 0.20, 0.35, 0.45, 0.55]
+  wet_persistence: 0.30         # p(wet|wet) = pi + persistence * (1 - pi)
+  gamma_shape: 0.8
+  base_temp_sea_level: 27.0     # annual mean Tmean at sea level, lat -19
+  lat_gradient: 0.30            # degC cooler per degree south of -19
+  lapse_rate: 0.0065            # degC per m
+  temp_amplitude: 2.8           # seasonal half-range at lat -19
+  temp_amplitude_lat: 0.20      # extra amplitude per degree south of -19
+  temp_ar_phi: 0.80
+  temp_ar_sigma: 1.2
+  regional_corr: 0.6            # share of daily anomaly variance shared by a region
+  year_shift_sigma: 0.7
+  year_shift_max: 1.5
+  year_rain_sigma: 0.15
+  dtr_base: 11.0                # diurnal temperature range on a dry day in the wet season
+  dtr_dry_season: 3.0
+  dtr_wet_day: -4.0
+
+phenology:
+  # The dates below refer to the rain trigger; flowering follows it by bloom_lag_days.
+  gdd_base: 12.0
+  gdd_cap: 36.0
+  bloom_earliest: "07-15"
+  trigger_rain_mm: 20.0
+  trigger_window_days: 3
+  dry_day_mm: 2.0
+  dry_lookback_days: 60
+  dry_days_required: 45
+  fallback_earliest: "08-20"
+  default_bloom: "09-30"
+  bloom_lag_days: 21
+  plot_noise_sd: 4.0
+  plot_noise_max: 7
+  irrigated_advance_days: [0, 10]
+  irrigated_extra_sd: 4.0
+  bloom_confirm_days: 21
+
+management:
+  n_applied_kg_ha: [120, 300]
+  n_year_sd: 20.0
+  n_splits: [2, 5]
+  leaf_n_base: 18.3
+  leaf_n_per_kg_n: 0.025
+  leaf_n_per_soil_n: 0.08
+  leaf_n_sd: 1.0
+  hlb_removal_eff: [0.1, 0.6]
+  hlb_max: 0.9
+  cvc_mean: 0.03
+  load_year_sd: 0.20
+  alternate_bearing: 0.30
+
+maturation:
+  weight_g50_frac: 0.55
+  weight_s_frac: 0.12
+  young_tree_size_bonus: 0.05
+  n_opt: 25.0
+  n_curvature: 0.012
+  n_floor: 0.75
+  water_stress_coef: 0.35
+  load_exponent: 0.15
+  hlb_weight_coef: 0.25
+  weight_loss_max: 0.0          # >0 only in the late_weight_loss variant
+  weight_loss_ramp_frac: 0.5
+  juice_start: 0.30
+  juice_mid_frac: 0.75
+  juice_s_frac: 0.10
+  juice_decline_delta_frac: 0.12
+  juice_decline_rate: 0.25
+  juice_stress_coef: 0.15
+  juice_hlb_coef: 0.03
+  brix_start: 5.0
+  brix_mid_frac: 0.70
+  brix_s_frac: 0.18
+  brix_excess_n_threshold: 26.0
+  brix_excess_n_coef: 0.25
+  brix_hlb_coef: 2.0
+  brix_rain_coef: 0.005
+  brix_rain_max: 0.6
+  acid_start: 3.0
+  acid_decay: 3.0
+  acid_hlb_coef: 0.3
+  drop_base: 0.0004
+  drop_post: 0.003
+  drop_post_s_frac: 0.08
+  drop_hlb_mult: 3.0
+  hot_day_c: 35.0
+  drop_hot_day: 0.002
+  heavy_rain_mm: 40.0
+  drop_heavy_rain: 0.003
+  kc: 0.75
+  bucket_base_mm: 60.0
+  bucket_per_clay_pct: 1.5
+  stress_threshold: 0.3
+  growth_phase_frac: [0.2, 0.8]
+
+observation:
+  first_sample_offset: {early: 110, mid: 160, late: 210}
+  interval_days: 14
+  jitter_days: 3
+  dropout: 0.10
+  missing_value_rate: 0.03
+  weight_rel_sd: 0.05
+  juice_sd: 0.02
+  brix_sd: 0.3
+  acid_sd: 0.05
+  marked_trees: 5
+  tree_load_dispersion: 15.0
+  count_rel_sd: 0.03
+  drop_detect_prob: 0.9
+  lab_delay_days: [2, 5]
+  leaf_sample_month_day: "02-15"
+  leaf_lab_delay_days: [7, 14]
+  leaf_n_obs_sd: 0.8
+  hlb_survey_month_day: "05-15"
+  hlb_obs_sd: 0.01
+  crop_load_offset_days: 90
+  crop_load_rel_sd: 0.10
+  harvest_censored: false
+  grower_harvest_days: {early: 270, mid: 335, late: 395}
+  grower_harvest_sd: 10.0
+
+variants:
+  reference: {}
+  alt_maturation:
+    phenology: {gdd_base: 10.5}
+    maturation: {acid_decay: 4.0, brix_mid_frac: 0.80}
+  alt_drop:
+    maturation: {drop_post: 0.006, drop_hlb_mult: 5.0}
+  late_weight_loss:
+    maturation: {weight_loss_max: 0.075}
+  harvest_censored:
+    observation: {harvest_censored: true}

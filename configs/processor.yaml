@@ -1,0 +1,9 @@
+# Processor settings used by the shared harvest rule and the oracle (ARCH.md §1.3).
+objective: juice          # juice | solids
+ratio_min: 10.0
+ratio_max: 18.0
+juice_min: 0.45
+brix_min: 9.0
+booking_lead_days: 7      # earliest pick date = issue date + this
+season_end_days: 480      # last candidate day, counted from bloom
+infeasible_value: 0.0     # share of J credited when a pick breaks the true limits (0 = load rejected)
