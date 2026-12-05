@@ -96,6 +96,9 @@ def run_batch(run_id: int) -> None:
         service = ModelService.get()
         processor = ProcessorConfig.model_validate(run.processor)
         issues = select_issues(service, run.split, run.cohort)
+        if issues.empty:
+            raise ValueError(f"no forecast dates in split {run.split}"
+                             + (f", cohort {run.cohort}" if run.cohort else "") + ": nothing to score")  # fmt: skip
         issues = oracle_for_issues(service.tables.curves, service.true_fruits, issues, processor)
         run.n_issues = len(issues)
         run.save(update_fields=["n_issues"])
@@ -110,6 +113,10 @@ def run_batch(run_id: int) -> None:
         run.summary, run.breakdowns = summaries(pd.concat(parts, ignore_index=True))
         run.status, run.finished_at = "done", timezone.now()
         run.save(update_fields=["summary", "breakdowns", "status", "finished_at"])
+    except ValueError as exc:  # an expected problem with the run itself: a plain message is enough
+        run.status, run.finished_at, run.error = "failed", timezone.now(), str(exc)
+        run.save(update_fields=["status", "finished_at", "error"])
+        return
     except Exception:
         run.status, run.finished_at, run.error = "failed", timezone.now(), traceback.format_exc()
         run.save(update_fields=["status", "finished_at", "error"])

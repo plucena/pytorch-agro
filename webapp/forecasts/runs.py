@@ -31,11 +31,27 @@ def default_processor():
     return load_processor_config(settings.PROCESSOR_CONFIG)
 
 
+def cohorts_by_split() -> dict[str, list[str]]:
+    """Which farm cohorts actually have plot-seasons in each split (OOD farms are only in test_ood)."""
+    from orchards.models import PlotSeason
+
+    pairs = PlotSeason.objects.order_by("split", "farm__cohort").values_list("split", "farm__cohort").distinct()
+    out: dict[str, list[str]] = {}
+    for split, cohort in pairs:
+        out.setdefault(split, []).append(cohort)
+    return out
+
+
 def create_run(split: str, cohort: str, mode: str, processor) -> PredictionRun:
     if split not in settings.APP_SPLITS:
         raise ValueError(f"split must be one of {', '.join(settings.APP_SPLITS)}")
     if mode not in dict(MODES):
         raise ValueError("mode must be 'fixed' or 'ev'")
+    available = cohorts_by_split().get(split, [])
+    if cohort and cohort not in available:
+        where = [s for s, cs in cohorts_by_split().items() if cohort in cs]
+        hint = f"; cohort {cohort} is only in {', '.join(where)}" if where else ""
+        raise ValueError(f"split {split} has no plot-seasons in cohort {cohort} (it has {', '.join(available) or 'none'}){hint}")
     run = PredictionRun.objects.create(split=split, cohort=cohort, mode=mode, processor=processor.model_dump(),
                                        model_name=settings.MODEL_DIR.name)  # fmt: skip
     async_task("forecasts.tasks.run_batch", run.pk, task_name=f"run-{run.pk}")
@@ -78,6 +94,7 @@ def run_list(request):
         "runs": PredictionRun.objects.all()[:50],
         "splits": settings.APP_SPLITS,
         "cohorts": list(Farm.objects.order_by("cohort").values_list("cohort", flat=True).distinct()),
+        "cohorts_by_split": cohorts_by_split(),
         "modes": MODES,
         "limits": default.model_dump(),
         "editable": list(EDITABLE),
@@ -86,8 +103,11 @@ def run_list(request):
 
 
 def run_detail(request, run_id: int):
+    from django.utils import timezone
+
     run = get_object_or_404(PredictionRun, pk=run_id)
-    context = {"run": run, "final": final_report_reference(run) if run.status == "done" else None}
+    context = {"run": run, "final": final_report_reference(run) if run.status == "done" else None,
+               "waiting_seconds": (timezone.now() - run.created_at).total_seconds()}  # fmt: skip
     if run.status == "done":
         context["chart"] = charts.run_charts(run.breakdowns)
     template = "forecasts/_run_body.html" if request.htmx else "forecasts/run_detail.html"

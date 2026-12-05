@@ -105,3 +105,4 @@ button.primary:hover, a.button:hover { background: var(--orange-dark); }
 .status-queued { background: #eef1f5; } .status-running { background: #fff3e3; } .status-done { background: #e6f4ea; } .status-failed { background: #fbd5d5; }
 progress { width: 100%; height: 1rem; accent-color: var(--orange); }
 pre.trace { white-space: pre-wrap; font-size: .8rem; max-height: 20rem; overflow: auto; }
+pre.cmd { background: #1f2933; color: #f7f5f1; padding: .5rem .8rem; border-radius: 8px; font-size: .85rem; overflow-x: auto; }

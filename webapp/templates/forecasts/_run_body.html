@@ -2,8 +2,10 @@
 <div class="card" hx-get="{% url 'run_detail' run.pk %}" hx-trigger="every 2s" hx-target="#run-body">
   <h2>{{ run.status|capfirst }}</h2>
   {% if run.status == "queued" %}
-    <p>Waiting for the background worker. If nothing happens, start it in another terminal:
-       <code>cd webapp && ../.venv/bin/python manage.py qcluster</code></p>
+    <p>Waiting for the background worker for {{ waiting_seconds|floatformat:0 }} s.
+      {% if waiting_seconds > 10 %}<strong>No worker has picked it up yet</strong>, which usually means none is running.{% endif %}
+      Start one in another terminal and the run will begin:</p>
+    <pre class="cmd">cd webapp && ../.venv/bin/python manage.py qcluster</pre>
   {% else %}
     <progress max="{{ run.n_issues|default:1 }}" value="{{ run.n_done }}"></progress>
     <p class="muted">{{ run.n_done }} of {{ run.n_issues|default:"…" }} forecast dates scored</p>

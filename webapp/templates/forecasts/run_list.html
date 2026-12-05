@@ -14,7 +14,7 @@
     <div class="limits-grid">
       <label>Split <select name="split">{% for s in splits %}<option value="{{ s }}">{{ s }}</option>{% endfor %}</select></label>
       <label>Cohort <select name="cohort"><option value="">every cohort</option>
-        {% for c in cohorts %}<option value="{{ c }}">cohort {{ c }}</option>{% endfor %}</select></label>
+        {% for c in cohorts %}<option value="{{ c }}">cohort {{ c }}{% if c == "OOD" %} (test_ood only){% else %} (test only){% endif %}</option>{% endfor %}</select></label>
       <label>Decision rule <select name="mode">{% for v, l in modes %}<option value="{{ v }}">{{ l }}</option>{% endfor %}</select></label>
       <label>Ratio minimum <input type="number" name="ratio_min" step="0.5" value="{{ limits.ratio_min }}"></label>
       <label>Ratio maximum <input type="number" name="ratio_max" step="0.5" value="{{ limits.ratio_max }}"></label>

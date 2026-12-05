@@ -78,6 +78,30 @@ class BatchRunTests(ForecastTestCase):
         self.assertIn("boom", run.error)
         self.assertContains(self.client.get(reverse("run_detail", args=[run.pk])), "The run failed")
 
+    def test_cohort_must_exist_in_the_split(self):
+        cohorts = set(self.service.tables.issues.query("split == 'test'")["cohort"])
+        missing = next(c for c in ("A", "B", "C", "OOD") if c not in cohorts)
+        r = self.start(cohort=missing)
+        self.assertEqual(r.status_code, 400)
+        self.assertContains(r, f"has no plot-seasons in cohort {missing}", status_code=400)
+        self.assertEqual(PredictionRun.objects.count(), 0)
+
+    def test_an_empty_selection_fails_with_a_plain_message(self):
+        run = PredictionRun.objects.create(split="test", cohort="ZZ", mode="fixed", processor=self.service.processor.model_dump())
+        tasks.run_batch(run.pk)  # an expected problem: no exception, the run is marked failed
+        run.refresh_from_db()
+        self.assertEqual(run.status, "failed")
+        self.assertEqual(run.error, "no forecast dates in split test, cohort ZZ: nothing to score")
+
+    def test_queued_notice_says_no_worker_picked_it_up(self):
+        import datetime
+
+        from django.utils import timezone
+
+        run = PredictionRun.objects.create(split="test", mode="fixed", processor=self.service.processor.model_dump())
+        PredictionRun.objects.filter(pk=run.pk).update(created_at=timezone.now() - datetime.timedelta(seconds=60))
+        self.assertContains(self.client.get(reverse("run_detail", args=[run.pk])), "No worker has picked it up yet")
+
     def test_invalid_run_settings(self):
         self.assertEqual(self.start(split="train").status_code, 400)
         self.assertEqual(self.start(ratio_min="20", ratio_max="18").status_code, 400)
