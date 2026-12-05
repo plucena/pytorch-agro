@@ -127,3 +127,67 @@ def test_ev_decisions_ignore_future_weather(b3, tables, processor):
         other = ev.predict(tables.with_weather(tables.weather.with_values(values)), row)
         assert base.day[0] == other.day[0]
         np.testing.assert_array_equal(base.date_quantiles, other.date_quantiles)
+
+
+# ---------------------------------------------------------------------- milestone 8b
+
+
+def test_intervals_use_real_limits_not_the_margin(proc):
+    """A margin that makes every day look infeasible must not empty the date intervals."""
+    c = _curves(np.where(DAYS >= 15, 1.0, 1.5))  # true ratio 12 from day 15
+    strict = proc.model_copy(update={"ratio_min": 30.0})
+    day, status, q, p_nf = ev_decide(_stack(c, c), np.array([1000.0]), DAYS, np.array([0]), strict, proc)
+    assert p_nf[0] == 0.0 and q[0].tolist() == [15, 15, 15]  # intervals describe the true best day
+    assert status[0] == NO_FEASIBLE_DATE  # the decision itself still uses the margin
+
+
+def test_interval_spread_is_calibrated_separately(b3, tables, processor):
+    ev = EVForecaster(B3Sampler(b3, n_theta=2), processor, log=lambda _: None)
+    grid = ev.tune(tables, spreads=(0.5, 2.0, 4.0), margins=(0.0, 0.75))
+    cov = grid.groupby("spread")["p10_p90_coverage"].mean()
+    assert ev.interval_spread_ == float((cov - 0.8).abs().idxmin())
+    issues = tables.issues[tables.issues["split"] == "val"].reset_index(drop=True)
+    preds = ev.predict_grid(tables, issues, sorted({ev.spread_, ev.interval_spread_}), [ev.margin_])
+    np.testing.assert_array_equal(ev.val_predictions_.day, preds[(ev.spread_, ev.margin_)].day)
+    np.testing.assert_array_equal(ev.val_predictions_.date_quantiles, preds[(ev.interval_spread_, ev.margin_)].date_quantiles)
+
+
+@pytest.fixture(scope="module")
+def hybrid(tables, processor, b3):
+    from pytorch_agro.config import ModelConfig
+    from pytorch_agro.train import MaturationNetForecaster
+
+    cfg = ModelConfig(hidden=16, decoder_hidden=32, dropout=0.0, max_epochs=1, eval_every=1, batch_size=16)
+    f = MaturationNetForecaster(cfg, processor, kind="hybrid", log=lambda _: None, val_max_plot_seasons=20)
+    f.b3 = b3
+    return f.fit(tables)
+
+
+def test_hybrid_sampler_centre_matches_the_hybrid(hybrid, tables):
+    from pytorch_agro.uncertainty import HybridSampler
+
+    issues = tables.issues[tables.issues["split"] == "val"].head(6).reset_index(drop=True)
+    days = tables.curves.days
+    out, fruits = HybridSampler(hybrid, n_theta=2).sample(tables, issues, [0.0, 1.0], days)
+    S = len(tables.cfg.scenarios.offsets) * 2
+    assert out[1.0]["brix"].shape == (S, 6, len(days)) and np.all(np.isfinite(fruits))
+    k0 = tables.cfg.scenarios.offsets[0]
+    ref = hybrid.predict(tables, issues, scenario=k0)
+    for key in ("weight_g", "juice_frac", "brix", "acid", "retention"):
+        np.testing.assert_allclose(out[0.0][key][0], ref.curves[key], rtol=1e-4, atol=1e-4)
+        np.testing.assert_allclose(out[0.0][key][0], out[0.0][key][1])  # zero spread: θ draws collapse
+    assert not np.allclose(out[1.0]["brix"][0], out[1.0]["brix"][1])
+
+
+def test_hybrid_ev_ignores_future_weather(hybrid, tables, processor):
+    from pytorch_agro.uncertainty import HybridSampler
+
+    ev = EVForecaster(HybridSampler(hybrid, n_theta=2), processor, log=lambda _: None)
+    row = tables.issues[tables.issues["split"] == "val"].groupby("ps_id").nth(1).head(1).reset_index(drop=True)
+    base = ev.predict(tables, row)
+    idx = tables.weather.index_of(row["issue_date"].iloc[0])
+    values = tables.weather.values.copy()
+    values[:, idx:, :] += 4.0
+    other = ev.predict(tables.with_weather(tables.weather.with_values(values)), row)
+    assert base.day[0] == other.day[0]
+    np.testing.assert_array_equal(base.date_quantiles, other.date_quantiles)

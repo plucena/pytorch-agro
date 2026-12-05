@@ -40,7 +40,7 @@ The status is `feasible`, or `no_feasible_date` when no day in the window is exp
 | B2 | Gradient boosting on season-so-far summaries | date | diagnostic (no curves, can't flag) |
 | B3 | Parametric curves against GDD, adjusted per plot | curves (+ samples) | the reference a learned model must beat |
 | NN | MaturationNet (PyTorch), stand-alone | curves (+ ensemble samples) | doesn't beat B3 |
-| **Hybrid** | **MaturationNet correcting B3** (milestone 7b) | curves | **current best: 7.5% on reference val, and better than B3 on every stress variant** |
+| **Hybrid** | **MaturationNet correcting B3** (milestone 7b) | curves (+ samples) | **current best: 7.6% ± 0.1 over 5 seeds (fixed margin), 7.1% with the expected-value rule; better than B3 on every stress variant** |
 
 Any curve method can use any of these decision layers:
 1. **the hard rule,**
@@ -286,8 +286,16 @@ The margin is chosen on val for each method. The oracle and the scoring always k
 
 ### Expected-value rule (`src/pytorch_agro/uncertainty.py`, `--uncertainty`)
 - **Choice:** given S curve samples, pick the day maximizing the mean over samples of J(d) · 1(feasible).
-- **Per-sample dates** give P10/P50/P90 and P(no feasible date). Above 0.5, the issue date is flagged.
-- **Tuned jointly on val:** a spread factor (widens the samples) and an optional ratio margin.
+- **Per-sample dates** give P10/P50/P90 and P(no feasible date). Above 0.5, the issue date is flagged. Both are judged against the **real** quality limits, so a safety margin doesn't distort the reported dates.
+- **Two settings tuned on val** (milestone 8b):
+  - **decision:** the spread factor (which widens the samples) and ratio margin with the lowest regret,
+  - **reported intervals:** the spread whose P10–P90 coverage is closest to 80%.
+
+  The decision then stays regret-optimal while the dates shown to a user are calibrated.
+- **Samplers:**
+  - B3: 10 analog weather years × 5 draws from its Laplace posterior over θ,
+  - hybrid: 10 weather years × 5 draws of θ around θ_B3 + Δθ, with the network's daily residuals applied to each,
+  - stand-alone network: weather years × ensemble members.
 
 ---
 
@@ -305,9 +313,11 @@ The margin is chosen on val for each method. The oracle and the scoring always k
 | B3 curves | ratio +1.0 | 8.6% | 3.2% | 22.2 |
 | B3 curves | expected value, spread 0.5, ratio +0.5 | 8.2% | 5.2% | 15.4 |
 | MaturationNet (seed 0) | ratio +1.25 | 14.3% | 6.8% | 26.2 |
-| **Hybrid (B3 + network)** | **ratio +0.75** | **7.5%** | 3.6% | 16.1 |
+| Hybrid (B3 + network), seed 0 | ratio +0.75 | 7.5% | 3.6% | 16.1 |
+| Hybrid, 5 seeds | ratio +0.75 | 7.62% ± 0.09 | | |
+| **Hybrid** | **expected value, spread 0.5, ratio +0.5** | **7.1%** | 3.6% | 15.3 |
 
-The hybrid's 7.5% is somewhat optimistic, because the same val split chose its stopping epoch and margin (as it chose every method's margin). The test split gives the unbiased comparison.
+The hybrid figures are somewhat optimistic, because the same val split chose the stopping epoch, the margin and the spreads (as it chose every method's margin). The test split gives the unbiased comparison.
 
 **The decision layer matters as much as the model.** Without a margin, every method loses a third or more of the juice (B3: 38.5%) to ratio-limit rejections.
 
@@ -387,15 +397,35 @@ Each method is fitted on the reference simulator and scored unchanged on the var
 - **Seed spread is large** (11–14%).
 - **Training loss keeps falling** while val regret stalls after 2–4 epochs.
 
-### Uncertainty (B3 sampler, full val)
+### Hybrid training runs (full val, milestone 7c)
 
-| Setting | Regret | P10–P90 coverage | Interval width |
+| Seed | Best val regret | Best epoch | Stopped at epoch |
 |---|---|---|---|
-| expected value + margin (regret-optimal) | 8.2% | 50% | 11 days |
-| expected value, spread 2, no margin | 15.2% | 78% | 23 days |
-| expected value, spread 3, no margin | 13.8% | 86% | 32 days |
+| 0 (`hybrid_v1`) | 7.51% | 18 | 26 |
+| 1 | 7.58% | 22 | 30 |
+| 2 | 7.63% | 12 | 20 |
+| 3 | 7.65% | 10 | 18 |
+| 4 | 7.74% | 30 | 30 |
+| **mean ± SD** | **7.62% ± 0.09** | | |
 
-B3's errors near the ratio crossing are **biased**. A margin fixes that, and wider samples don't.
+- **Every seed beats B3:** each is better than B3's 8.64% (epoch 0 of every run) and B3's expected-value decision (8.2%).
+- **Stable:** the spread is 0.23 points, against 11–14% for the stand-alone network. Starting from B3 makes training stable.
+- **Seed 0, used in the detailed tables, is the best of the five,** so 7.6% is the fairer headline.
+
+### Uncertainty (full val)
+
+| Model | Setting | Regret | P10–P90 coverage | Interval width |
+|---|---|---|---|---|
+| B3 | expected value + margin (regret-optimal, milestone 8) | 8.2% | 50% (uncalibrated) | 11 days |
+| B3 | expected value, spread 2, no margin | 15.2% | 78% | 23 days |
+| B3 | expected value, spread 3, no margin | 13.8% | 86% | 32 days |
+| **Hybrid** | **decision: spread 0.5, ratio +0.5; intervals: spread 2.0** (milestone 8b) | **7.1%** | **78%** | 23 days |
+| Hybrid | expected value, no margin (best spread, 3.0) | 13.2% | 87% | 33 days |
+
+- **Decision and intervals no longer trade off.** Since milestone 8b, the decision uses the regret-optimal setting and the reported dates use a separately calibrated spread. The hybrid gets both the lowest regret (7.1%) and 78% coverage for a nominal 80% P10–P90 interval.
+- **Biased errors:** B3's and the hybrid's errors near the ratio crossing are **biased**. A margin fixes that, and wider samples don't: expected value without a margin is much worse for both.
+- **Flag recall** for the hybrid with expected value is 0.91, against 0.99 with the fixed margin. P(no feasible date) is now judged on the real limits, which flags fewer borderline cases.
+- **Pending:** a stress test of both expected-value methods on all variants is running (`runs/stress_ev/`). It also re-tunes B3's expected-value decision with the real-limit flags and calibrated intervals.
 
 ### Fruit-drop sensitivity (milestone 7c)
 
@@ -427,17 +457,15 @@ B3's errors near the ratio crossing are **biased**. A margin fixes that, and wid
 ## Known limitations
 
 - **The stand-alone MaturationNet doesn't beat B3.** B3's curve forms are close to the simulator's, and the network would have to learn them from about 5,000 noisy seasons. The hybrid gets around this by keeping B3's shapes.
-- **The hybrid's gain is modest** (7.5% against 8.2–8.6% on the reference) and comes from one training seed; 4 more seeds are training to measure the spread. It is measured on val, which also chose its stopping epoch, so the test split is needed for an unbiased figure.
-- **Date intervals aren't calibrated** at the regret-optimal setting (50% coverage for a nominal 80% P10–P90 interval).
+- **The hybrid's gain is real but modest:** 7.6% ± 0.1 over 5 seeds, and 7.1% with the expected-value rule, against 8.2–8.6% for B3. It is measured on val, which also chose the stopping epoch, margin and spreads, so the test split is needed for an unbiased figure.
+- **Intervals are calibrated on val only** (78% coverage). Their calibration on the stress variants and on test is still to be checked.
 - **Simulator dependence:** every number above comes from the simulator. B3's advantage partly reflects how closely its forms match the simulator, and that may not hold on real orchards.
 - **Fruit drop matters little for the decision in this simulator** (see the sensitivity analysis). That conclusion depends on the ratio limit dominating the timing, and it may not carry over to orchards with heavy greening.
 
 ## Next steps
 
-1. **Firm up the hybrid:** finish the 4 extra seeds (training) and report the spread.
-2. **Hybrid with the expected-value rule:** analog weather years × hybrid seeds, or B3's posterior draws on θ.
-3. **Separate interval calibration** (target 80% coverage) from the decision setting.
-4. **Final test report:** scored once (`--final`) per cohort and variant, plus test-ood.
+1. **Expected-value stress test:** finish B3 and the hybrid with expected value on all variants, including interval coverage per variant.
+2. **Final test report:** scored once (`--final`) per cohort and variant, plus test-ood.
 
 ## Reproduce
 
@@ -473,6 +501,21 @@ B3's errors near the ratio crossing are **biased**. A margin fixes that, and wid
 .venv/bin/agro stress --data-root data/synthetic/v0.2
 .venv/bin/agro stress --data-root data/synthetic/v0.2 --methods b3_curves,hybrid_net:runs/train/hybrid_v1/model.pt \
     --out runs/stress_hybrid
+
+# hybrid seeds (~25 min each on MPS)
+for seed in 1 2 3 4; do
+  .venv/bin/agro train --data data/synthetic/v0.2/reference --out runs/train/hybrid_v1_seed$seed --kind hybrid \
+      --full-val --device mps --seed $seed --set learning_rate=0.0005 --set lambda_date=0.0
+done
+
+# hybrid with the expected-value rule and calibrated intervals (~26 min on CPU)
+.venv/bin/agro backtest --data data/synthetic/v0.2/reference --method hybrid_net:runs/train/hybrid_v1/model.pt \
+    --split val --uncertainty
+
+# expected-value methods across variants (~2 h)
+.venv/bin/agro stress --data-root data/synthetic/v0.2 \
+    --variants reference,alt_drop,alt_maturation,harvest_censored,late_weight_loss \
+    --methods b3_curves_ev,hybrid_ev:runs/train/hybrid_v1/model.pt --out runs/stress_ev
 ```
 
 ## Code map
@@ -487,7 +530,7 @@ B3's errors near the ratio crossing are **biased**. A margin fixes that, and wid
 | `src/pytorch_agro/models/maturation_net.py` | MaturationNet backbone and curve head, the soft rule, losses |
 | `src/pytorch_agro/models/hybrid.py` | hybrid: B3 inputs per item, B3 curve forms in torch, bounded corrections |
 | `src/pytorch_agro/train.py` | training loop, forecaster wrapper, checkpoints |
-| `src/pytorch_agro/uncertainty.py` | curve samplers, expected-value rule, spread and margin tuning |
+| `src/pytorch_agro/uncertainty.py` | curve samplers (B3, hybrid, network), expected-value rule, decision tuning and separate interval calibration |
 | `src/pytorch_agro/evaluate.py` | backtest scoring, safety-margin tuning, reports |
 | `src/pytorch_agro/stress.py` | fit on reference, score on every variant |
 | `src/pytorch_agro/sensitivity.py` | B3 fruit-drop prior sensitivity on data without fruit counts |

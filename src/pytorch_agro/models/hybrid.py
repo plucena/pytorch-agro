@@ -51,17 +51,22 @@ class B3Augment(Dataset):
         if hasattr(self.base, "set_epoch"):
             self.base.set_epoch(epoch)
 
-    def b3_fields(self, ps_id: str, tau: int) -> tuple[np.ndarray, np.ndarray]:
+    def b3_fields(self, ps_id: str, tau: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """θ_B3, the variety curve parameters, and the Laplace covariance of θ at τ."""
         key = (str(self.tables.root), ps_id, tau)  # θ depends on the dataset's samples, not on weather
         if key not in self.cache:
             raw = self.tables.item(ps_id, tau, "climatology")
             post = self.b3.posterior(raw, self.tables.season_days)
-            self.cache[key] = (post["theta"].astype(np.float32), b3_param_vector(post["curves"]))
+            self.cache[key] = (
+                post["theta"].astype(np.float32),
+                b3_param_vector(post["curves"]),
+                post["cov"].astype(np.float32),
+            )
         return self.cache[key]
 
     def __getitem__(self, i: int) -> dict:
         item = self.base[i]
-        item["b3_theta"], item["b3_params"] = self.b3_fields(item["ps_id"], item["tau_day"])
+        item["b3_theta"], item["b3_params"], item["b3_cov"] = self.b3_fields(item["ps_id"], item["tau_day"])
         return item
 
 
@@ -94,22 +99,36 @@ class HybridNet(MaturationNet):
         self.cum_gdd_mean = float(cum_gdd_mean)
         self.cum_gdd_std = float(cum_gdd_std)
 
-    def forward(self, batch: dict) -> dict[str, torch.Tensor]:
+    def components(self, batch: dict) -> dict[str, torch.Tensor]:
+        """Network outputs before the curves are built: Δθ, daily residuals, variances, scenario GDD."""
         out, ctx = self.backbone(batch)
         z = torch.tanh(self.theta_head(ctx))
-        delta = 2.0 * self.prior_sd * z
-        theta = batch["b3_theta"] + delta
-        G = batch["daily"][..., CUM_GDD] * self.cum_gdd_std + self.cum_gdd_mean
-        c = b3_curves_torch(batch["b3_params"], theta, G)
+        return {
+            "z": z,
+            "delta": 2.0 * self.prior_sd * z,
+            "r": torch.tanh(out[..., :4]),
+            "logvar": out[..., 4:8].clamp(-8.0, 4.0),
+            "G": batch["daily"][..., CUM_GDD] * self.cum_gdd_std + self.cum_gdd_mean,
+        }
+
+    def assemble(self, params: torch.Tensor, theta: torch.Tensor, G: torch.Tensor, r: torch.Tensor):
+        """Curves from B3 forms at plot parameters θ, plus the bounded daily residuals."""
+        c = b3_curves_torch(params, theta, G)
         s = self.RESIDUAL_SCALE
-        r = torch.tanh(out[..., :4])
         return {
             "weight_g": c["weight_g"] * torch.exp(s[0] * r[..., 0]),
             "juice_frac": (c["juice_frac"] + s[1] * r[..., 1]).clamp(0.05, 0.9),
             "brix": (c["brix"] + s[2] * r[..., 2]).clamp(min=0.5),
             "acid": (c["acid"] * torch.exp(s[3] * r[..., 3])).clamp(min=1e-3),
             "retention": c["retention"].clamp(max=1.0),
-            "logvar": out[..., 4:8].clamp(-8.0, 4.0),
-            "delta_theta": delta,
-            "correction_penalty": (z**2).mean() + (r**2).mean(),
+        }
+
+    def forward(self, batch: dict) -> dict[str, torch.Tensor]:
+        comp = self.components(batch)
+        curves = self.assemble(batch["b3_params"], batch["b3_theta"] + comp["delta"], comp["G"], comp["r"])
+        return {
+            **curves,
+            "logvar": comp["logvar"],
+            "delta_theta": comp["delta"],
+            "correction_penalty": (comp["z"] ** 2).mean() + (comp["r"] ** 2).mean(),
         }

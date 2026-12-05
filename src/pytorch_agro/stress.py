@@ -43,8 +43,12 @@ def run_stress(
         method = factory()
         if hasattr(method, "fit"):
             method.fit(ref)
-        issues, pred = predict_split(ref, method, "val")
-        margin, _ = tune_margin(ref, issues, pred, processor)
+        if hasattr(method, "tune"):  # expected-value method: spreads and margin tuned on reference val
+            method.tune(ref)
+            margin, pred = 0.0, method.val_predictions_
+        else:
+            issues, pred = predict_split(ref, method, "val")
+            margin, _ = tune_margin(ref, issues, pred, processor)
         fitted[name] = (method, margin, pred)
         log(f"[{name}] fitted on {reference} train, margin {margin} from {reference} val ({time.time() - t0:.0f} s)")
 

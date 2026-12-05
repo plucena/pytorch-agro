@@ -52,6 +52,12 @@ def _prepare(args: argparse.Namespace) -> int:
 BASELINES = ("b0_calendar", "b1_gdd", "b2_gbm", "b3_curves")
 
 
+def _cpu(forecaster):
+    """Run a loaded network on CPU (sampling many curves; the GPU may be busy training)."""
+    forecaster.cfg = forecaster.cfg.model_copy(update={"device": "cpu"})
+    return forecaster
+
+
 def _make_method(name: str):
     from pytorch_agro.models.baselines import CalendarBaseline, GbmBaseline, GddBaseline
     from pytorch_agro.models.curve_baseline import CurveBaseline
@@ -64,11 +70,18 @@ def _make_method(name: str):
         from pytorch_agro.train import MaturationNetForecaster
 
         return MaturationNetForecaster.load(Path(name.split(":", 1)[1]), load_processor_config("configs/processor.yaml"))
+    if name == "b3_curves_ev" or name.startswith("hybrid_ev:"):
+        from pytorch_agro.uncertainty import B3Sampler, EVForecaster, HybridSampler
+
+        processor = load_processor_config("configs/processor.yaml")
+        if name == "b3_curves_ev":
+            return EVForecaster(B3Sampler(CurveBaseline()), processor)
+        return EVForecaster(HybridSampler(_cpu(_make_method("hybrid_net:" + name.split(":", 1)[1]))), processor)
     if name == "oracle_curves":
         return OracleCurves()
     if name.startswith("oracle_shift_"):
         return ShiftedOracle(int(name.removeprefix("oracle_shift_")))
-    raise SystemExit(f"unknown method {name!r}; available: {', '.join(BASELINES)}, maturation_net:<checkpoint>, hybrid_net:<checkpoint>, oracle_curves, oracle_shift_<days>")
+    raise SystemExit(f"unknown method {name!r}; available: {', '.join(BASELINES)}, b3_curves_ev, maturation_net:<checkpoint>, hybrid_net:<checkpoint>, hybrid_ev:<checkpoint>, oracle_curves, oracle_shift_<days>")
 
 
 def _backtest(args: argparse.Namespace) -> int:
@@ -119,16 +132,18 @@ def _backtest_ev(args: argparse.Namespace, tables, method, processor) -> int:
     from pytorch_agro.evaluate import backtest, summarize, write_report
     from pytorch_agro.models.curve_baseline import CurveBaseline
     from pytorch_agro.train import MaturationNetForecaster
-    from pytorch_agro.uncertainty import B3Sampler, EVForecaster, NetSampler
+    from pytorch_agro.uncertainty import B3Sampler, EVForecaster, HybridSampler, NetSampler
 
     t0 = time.time()
     if isinstance(method, CurveBaseline):
         sampler = B3Sampler(method.fit(tables))
+    elif isinstance(method, MaturationNetForecaster) and method.kind == "hybrid":
+        sampler = HybridSampler(_cpu(method))
     elif isinstance(method, MaturationNetForecaster):
         members = [method] + [MaturationNetForecaster.load(Path(p), processor) for p in args.ensemble]
         sampler = NetSampler(members, name=f"maturation_net_ev{len(members)}")
     else:
-        raise SystemExit("--uncertainty supports b3_curves and maturation_net:<checkpoint>")
+        raise SystemExit("--uncertainty supports b3_curves, maturation_net:<checkpoint> and hybrid_net:<checkpoint>")
     ev = EVForecaster(sampler, processor)
     grid = ev.tune(tables)
     print(f"fitted and tuned in {time.time() - t0:.0f} s")
@@ -136,7 +151,8 @@ def _backtest_ev(args: argparse.Namespace, tables, method, processor) -> int:
     scored = backtest(tables, ev, args.split, processor, prediction=pred)
     data_name = "/".join(Path(args.data).parts[-2:])
     out = Path(args.out) / data_name / args.split / ev.name
-    meta = {"data": str(args.data), "spread": ev.spread_, "ratio_margin": ev.margin_, **processor.model_dump()}
+    meta = {"data": str(args.data), "decision_spread": ev.spread_, "ratio_margin": ev.margin_,
+            "interval_spread": ev.interval_spread_, **processor.model_dump()}  # fmt: skip
     report = write_report(out, ev.name, args.split, scored, meta)
     grid.to_csv(out / "tuning_val.csv", index=False)
     print(summarize(scored).T.to_string(float_format=lambda v: f"{v:.3f}"))

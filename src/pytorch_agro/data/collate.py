@@ -5,7 +5,7 @@ from __future__ import annotations
 import numpy as np
 import torch
 
-FIXED_FLOAT = ("static", "daily", "fruits_per_ha_obs", "j_star", "b3_theta", "b3_params")
+FIXED_FLOAT = ("static", "daily", "fruits_per_ha_obs", "j_star", "b3_theta", "b3_params", "b3_cov")
 FIXED_BOOL = ("static_mask",)
 FIXED_LONG = ("cats", "tau_day", "window_start", "t_star_day", "oracle_status")
 META = ("ps_id", "issue_idx", "scenario")

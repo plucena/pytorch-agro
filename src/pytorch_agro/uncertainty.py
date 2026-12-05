@@ -3,6 +3,7 @@
 A sampler draws S whole-season curve sets per issue date, each smooth and consistent across the
 five targets:
 - B3: analog weather years × draws from the Laplace posterior of the plot parameters θ,
+- hybrid: analog weather years × draws of θ around θ_B3 + Δθ (B3's posterior shape) with the network's residuals,
 - MaturationNet: analog weather years × ensemble members.
 
 The expected-value rule picks, inside the candidate window, the day with the largest expected
@@ -12,8 +13,10 @@ widening cannot (curve forms that are not exactly right). Spread and margin are 
 The share of samples whose own best date is infeasible gives
 P(no feasible date); above 0.5 the issue date is flagged.
 
-A spread factor c widens the samples (θ covariance × c² for B3, deviations from the sample mean × c
-for the net). It is tuned on val, like the safety margins were.
+A spread factor c widens the samples (θ covariance × c² for B3 and the hybrid, deviations from the
+sample mean × c for the net). Two spreads are tuned on val: the one (with a ratio margin) that
+minimizes regret drives the decision, and the one whose P10-P90 coverage is closest to 80% drives
+the reported date intervals and P(no feasible date). Intervals always use the real quality limits.
 """
 
 from __future__ import annotations
@@ -23,6 +26,7 @@ from dataclasses import dataclass
 
 import numpy as np
 import pandas as pd
+import torch
 
 from pytorch_agro.config import ProcessorConfig
 from pytorch_agro.decision.rule import (
@@ -55,11 +59,18 @@ def ev_decide(
     days: np.ndarray,
     tau: np.ndarray,
     processor: ProcessorConfig,
+    real: ProcessorConfig | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """samples: key -> (S, n, D). Returns day, status, quantiles (n, 3), p_no_feasible (n,)."""
+    """samples: key -> (S, n, D). Returns day, status, quantiles (n, 3), p_no_feasible (n,).
+
+    `processor` holds the limits the decision uses (possibly with a safety margin). Date
+    quantiles and P(no feasible date) describe the true best day, so they use the real limits
+    (`real`, default `processor`).
+    """
+    real = real or processor
     S, n, D = samples["juice_frac"].shape
     flat = {k: v.reshape(S * n, D) for k, v in samples.items()}
-    per = decide(flat, np.tile(fruits, S), days, np.tile(tau, S), processor)
+    per = decide(flat, np.tile(fruits, S), days, np.tile(tau, S), real)
     per_day = per.day.reshape(S, n)
     p_nf = (per.status.reshape(S, n) != FEASIBLE).mean(axis=0)
     quantiles = np.percentile(per_day, [10, 50, 90], axis=0).T
@@ -89,6 +100,11 @@ class B3Sampler:
         self.n_theta = n_theta
         self.seed = seed
         self.name = f"{b3.name}_ev"
+
+    def fit(self, tables) -> B3Sampler:
+        if not hasattr(self.b3, "curves_"):
+            self.b3.fit(tables)
+        return self
 
     def sample(self, tables, issues: pd.DataFrame, spreads: Sequence[float], days: np.ndarray):
         offsets = tables.cfg.scenarios.offsets
@@ -144,6 +160,65 @@ class NetSampler:
         return out, fruits
 
 
+class HybridSampler:
+    """Analog weather years × draws of the plot parameters for the hybrid (B3 + network).
+
+    For each weather scenario the network runs once; then θ is drawn from B3's Laplace posterior
+    centred on θ_B3 + Δθ (the network's correction), and the network's daily residuals are applied
+    to every draw.
+    """
+
+    def __init__(self, forecaster, n_theta: int = 5, seed: int = 0, device: str = "cpu"):
+        if getattr(forecaster, "kind", None) != "hybrid":
+            raise ValueError("HybridSampler needs a hybrid MaturationNetForecaster")
+        self.f = forecaster
+        self.n_theta = n_theta
+        self.seed = seed
+        self.device = torch.device(device)
+        self.name = "hybrid_net_ev"
+
+    def sample(self, tables, issues: pd.DataFrame, spreads: Sequence[float], days: np.ndarray):
+        from torch.utils.data import DataLoader
+
+        from pytorch_agro.data.collate import collate_issues
+        from pytorch_agro.models.hybrid import B3Augment
+        from pytorch_agro.train import IssueFrameDataset, _to
+
+        f = self.f
+        model = f.model.to(self.device).eval()
+        offsets = tables.cfg.scenarios.offsets
+        S, n = len(offsets) * self.n_theta, len(issues)
+        out = {c: {k: np.empty((S, n, len(days)), dtype=np.float32) for k in CURVE_KEYS} for c in spreads}
+        fruits = np.empty(n)
+        rng = np.random.default_rng([self.seed, n, int(issues["tau_day"].sum())])
+        z = torch.tensor(rng.standard_normal((n, self.n_theta, 6)), dtype=torch.float32, device=self.device)
+        day_idx = torch.as_tensor(days, device=self.device)
+        with torch.no_grad():
+            for si, k in enumerate(offsets):
+                ds = B3Augment(IssueFrameDataset(tables, issues, f.normalizer, scenario=k), f.b3, tables, f._b3_cache)
+                pos = 0
+                for batch in DataLoader(ds, batch_size=256, collate_fn=collate_issues):
+                    b = len(batch["ps_id"])
+                    bt = _to(batch, self.device)
+                    comp = model.components(bt)
+                    cov = bt["b3_cov"] + 1e-6 * torch.eye(6, device=self.device)
+                    L, info = torch.linalg.cholesky_ex(cov)
+                    diag = torch.diag_embed(torch.sqrt(torch.diagonal(cov, dim1=1, dim2=2).clamp(min=0)))
+                    L = torch.where((info > 0)[:, None, None], diag, L)
+                    centre = bt["b3_theta"] + comp["delta"]
+                    for c in spreads:
+                        for t in range(self.n_theta):
+                            theta = centre + c * (L @ z[pos : pos + b, t, :, None]).squeeze(-1)
+                            curves = model.assemble(bt["b3_params"], theta, comp["G"], comp["r"])
+                            for key in CURVE_KEYS:
+                                out[c][key][si * self.n_theta + t, pos : pos + b] = curves[key][:, day_idx].cpu().numpy()
+                    if si == 0:
+                        obs = batch["fruits_per_ha_obs"].numpy()
+                        fruits[pos : pos + b] = np.where(np.isnan(obs), f.default_fruits_, obs)
+                    pos += b
+        return out, fruits
+
+
 # ---------------------------------------------------------------------- forecaster
 
 
@@ -157,6 +232,7 @@ class EVForecaster:
         self.log = log
         self.name = sampler.name
         self.spread_ = 1.0
+        self.target_coverage = 0.8
 
     def predict_grid(
         self, tables, issues: pd.DataFrame, spreads: Sequence[float], margins: Sequence[float] = (0.0,)
@@ -173,7 +249,7 @@ class EVForecaster:
             sl = slice(start, start + len(part))
             for c, m in keys:
                 proc = decision_processor(self.processor, m)
-                d, st, q, p = ev_decide(samples[c], fruits, days, part["tau_day"].to_numpy(), proc)
+                d, st, q, p = ev_decide(samples[c], fruits, days, part["tau_day"].to_numpy(), proc, self.processor)
                 res[(c, m)][0][sl], res[(c, m)][1][sl], res[(c, m)][2][sl], res[(c, m)][3][sl] = d, st, q, p
         return {k: DecisionPrediction(*v) for k, v in res.items()}
 
@@ -192,11 +268,32 @@ class EVForecaster:
         grid = pd.DataFrame(rows)
         best = grid.loc[grid["regret_mean"].idxmin()]
         self.spread_, self.margin_ = float(best["spread"]), float(best["margin"])
-        self.val_predictions_ = preds[(self.spread_, self.margin_)]
+        # Intervals are calibrated separately: the spread whose P10-P90 coverage is closest to 80%.
+        # Coverage doesn't depend on the margin (intervals use the real limits).
+        cov = grid.groupby("spread")["p10_p90_coverage"].mean()
+        self.interval_spread_ = float((cov - self.target_coverage).abs().idxmin())
+        self.val_predictions_ = self._merge(
+            preds[(self.spread_, self.margin_)], preds[(self.interval_spread_, self.margin_)]
+        )
         self.tuning_ = grid
-        self.log(f"tuned on val: spread {self.spread_}, ratio margin {self.margin_}")
+        self.log(
+            f"tuned on val: decision spread {self.spread_}, ratio margin {self.margin_}; "
+            f"interval spread {self.interval_spread_} (coverage {cov[self.interval_spread_]:.2f})"
+        )
         return grid
 
+    @staticmethod
+    def _merge(decision: DecisionPrediction, intervals: DecisionPrediction) -> DecisionPrediction:
+        """Day and status from the decision setting; dates and P(no feasible) from the interval setting."""
+        return DecisionPrediction(decision.day, decision.status, intervals.date_quantiles, intervals.p_no_feasible)
+
+    def fit(self, tables) -> EVForecaster:
+        if hasattr(self.sampler, "fit"):
+            self.sampler.fit(tables)
+        return self
+
     def predict(self, tables, issues: pd.DataFrame) -> DecisionPrediction:
-        key = (self.spread_, getattr(self, "margin_", 0.0))
-        return self.predict_grid(tables, issues, [key[0]], [key[1]])[key]
+        c_dec, m = self.spread_, getattr(self, "margin_", 0.0)
+        c_int = getattr(self, "interval_spread_", c_dec)
+        preds = self.predict_grid(tables, issues, sorted({c_dec, c_int}), [m])
+        return self._merge(preds[(c_dec, m)], preds[(c_int, m)])
