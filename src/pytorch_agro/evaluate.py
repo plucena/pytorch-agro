@@ -66,6 +66,7 @@ def score_issues(
     out = issues.reset_index(drop=True).copy()
     days = table.days
     is_curve = isinstance(prediction, CurvePrediction)
+    is_decision = hasattr(prediction, "status") and not is_curve  # uncertainty.DecisionPrediction
     if is_curve and not np.array_equal(prediction.days, days):
         raise ValueError("predicted curves must use the same day grid as curves.parquet")
 
@@ -93,6 +94,10 @@ def score_issues(
             for k in CURVE_KEYS:
                 err = np.where(window, pc[k] - true[k], np.nan)
                 curve_rmse[k][sl] = np.sqrt(np.nanmean(err**2, axis=1))
+        elif is_decision:
+            earliest = tau + processor.booking_lead_days
+            pred_day[sl] = np.clip(prediction.day[sl], earliest, processor.season_end_days)
+            pred_status[sl] = prediction.status[sl]
         else:
             earliest = tau + processor.booking_lead_days
             pred_day[sl] = np.clip(np.rint(prediction.day[sl] + margin), earliest, processor.season_end_days)
@@ -122,6 +127,8 @@ def score_issues(
     for k, v in curve_rmse.items():
         out[f"rmse_{k}"] = v
     quantiles = prediction.date_quantiles
+    if is_decision:
+        out["p_no_feasible"] = prediction.p_no_feasible
     if quantiles is not None:
         out["pred_p10"], out["pred_p50"], out["pred_p90"] = quantiles[:, 0], quantiles[:, 1], quantiles[:, 2]
     return out

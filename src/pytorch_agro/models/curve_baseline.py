@@ -220,14 +220,40 @@ class CurveBaseline:
         return np.concatenate(parts) if parts else np.zeros(0)
 
     def _map_theta(self, vc: VarietyCurves, d: PlotData, mu: np.ndarray, sd: np.ndarray, sigma=None) -> np.ndarray:
+        return self._posterior(vc, d, mu, sd, sigma)[0]
+
+    def _posterior(
+        self, vc: VarietyCurves, d: PlotData, mu: np.ndarray, sd: np.ndarray, sigma=None
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """MAP estimate of θ and its Laplace covariance (residuals are already standardized)."""
         sigma = sigma or self.sigma_
         if len(d.days) == 0:
-            return mu.copy()
+            return mu.copy(), np.diag(sd**2)
 
         def resid(theta):
             return np.concatenate([self._residuals(vc, d, theta, sigma), (theta - mu) / sd])
 
-        return least_squares(resid, mu, method="lm").x
+        res = least_squares(resid, mu, method="lm")
+        cov = np.linalg.pinv(res.jac.T @ res.jac)
+        return res.x, (cov + cov.T) / 2
+
+    def posterior(self, item: dict, season_days: int) -> dict:
+        """Everything needed to draw curves for one issue date: variety curves, θ posterior, fruit at set."""
+        v = item["cats"][CAT["variety"]]
+        vc = self.curves_[v]
+        static = _static(item)
+        mu = self.ridge_.predict(self._prior_X(static[None, :], [item["cats"]]))[0]
+        theta, cov = self._posterior(vc, _plot_data(item, season_days), mu, self.prior_sd_)
+        load = static[ST["crop_load_fruits_per_tree"]]
+        if np.isnan(load):
+            load = self.default_load_.get(v, np.nanmedian(list(self.default_load_.values())))
+        return {"curves": vc, "theta": theta, "cov": cov, "fruits_per_ha": static[ST["trees_per_ha"]] * load}
+
+    @staticmethod
+    def curves_at(vc: VarietyCurves, g_series: np.ndarray, theta: np.ndarray, days: np.ndarray) -> dict[str, np.ndarray]:
+        q = vc.quality(g_series[days], theta)
+        q["retention"] = vc.retention(g_series, theta)[days]
+        return q
 
     def _residual_sd(self, data, variety, thetas) -> dict[str, float]:
         unit = {k: 1.0 for k in QUALITY} | {"count": 1.0}

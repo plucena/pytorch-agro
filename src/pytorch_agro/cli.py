@@ -79,6 +79,8 @@ def _backtest(args: argparse.Namespace) -> int:
     processor = load_processor_config(args.processor)
     tables = SyntheticTables(Path(args.data), load_data_config(args.data_config), processor)
     method = _make_method(args.method)
+    if args.uncertainty:
+        return _backtest_ev(args, tables, method, processor)
     if hasattr(method, "fit"):
         t0 = time.time()
         method.fit(tables)
@@ -106,6 +108,36 @@ def _backtest(args: argparse.Namespace) -> int:
     report = write_report(out, name, args.split, scored, meta)
     if margin_table is not None:
         margin_table.to_csv(out / "margin_tuning_val.csv", index=False)
+    print(summarize(scored).T.to_string(float_format=lambda v: f"{v:.3f}"))
+    print(f"wrote {report}")
+    return 0
+
+
+def _backtest_ev(args: argparse.Namespace, tables, method, processor) -> int:
+    """Expected-value decision with curve samples; spread and ratio margin tuned on val."""
+    from pytorch_agro.evaluate import backtest, summarize, write_report
+    from pytorch_agro.models.curve_baseline import CurveBaseline
+    from pytorch_agro.train import MaturationNetForecaster
+    from pytorch_agro.uncertainty import B3Sampler, EVForecaster, NetSampler
+
+    t0 = time.time()
+    if isinstance(method, CurveBaseline):
+        sampler = B3Sampler(method.fit(tables))
+    elif isinstance(method, MaturationNetForecaster):
+        members = [method] + [MaturationNetForecaster.load(Path(p), processor) for p in args.ensemble]
+        sampler = NetSampler(members, name=f"maturation_net_ev{len(members)}")
+    else:
+        raise SystemExit("--uncertainty supports b3_curves and maturation_net:<checkpoint>")
+    ev = EVForecaster(sampler, processor)
+    grid = ev.tune(tables)
+    print(f"fitted and tuned in {time.time() - t0:.0f} s")
+    pred = ev.val_predictions_ if args.split == "val" else None
+    scored = backtest(tables, ev, args.split, processor, prediction=pred)
+    data_name = "/".join(Path(args.data).parts[-2:])
+    out = Path(args.out) / data_name / args.split / ev.name
+    meta = {"data": str(args.data), "spread": ev.spread_, "ratio_margin": ev.margin_, **processor.model_dump()}
+    report = write_report(out, ev.name, args.split, scored, meta)
+    grid.to_csv(out / "tuning_val.csv", index=False)
     print(summarize(scored).T.to_string(float_format=lambda v: f"{v:.3f}"))
     print(f"wrote {report}")
     return 0
@@ -139,6 +171,8 @@ def _train(args: argparse.Namespace) -> int:
     overrides = {"device": args.device} if args.device else {}
     if args.max_epochs:
         overrides["max_epochs"] = args.max_epochs
+    if args.seed is not None:
+        overrides["seed"] = args.seed
     cfg = load_model_config(args.config, overrides)
     tables = SyntheticTables(Path(args.data), load_data_config(args.data_config), processor)
     out = Path(args.out)
@@ -213,6 +247,9 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="tune the method's safety margin on val (ratio margin for curves, days for dates)",
     )
+    b.add_argument("--uncertainty", action="store_true",
+                   help="decide by expected value over curve samples (spread and margin tuned on val)")
+    b.add_argument("--ensemble", nargs="*", default=[], help="extra MaturationNet checkpoints for --uncertainty")
     b.add_argument("--out", default="runs/backtest")
     b.add_argument("--processor", default="configs/processor.yaml")
     b.add_argument("--data-config", default="configs/data.yaml")
@@ -235,6 +272,7 @@ def build_parser() -> argparse.ArgumentParser:
     t.add_argument("--out", required=True, help="run folder, e.g. runs/train/net_v1")
     t.add_argument("--device", default=None, choices=["cpu", "mps", "cuda"])
     t.add_argument("--max-epochs", type=int, default=None)
+    t.add_argument("--seed", type=int, default=None)
     t.add_argument("--processor", default="configs/processor.yaml")
     t.add_argument("--data-config", default="configs/data.yaml")
     t.set_defaults(func=_train)
