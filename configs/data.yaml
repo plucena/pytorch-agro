@@ -1,4 +1,4 @@
-# Split settings (ARCH.md §4). Issue schedule and availability settings arrive with milestone 3.
+# Splits (ARCH.md §4), issue schedule (§1.4), weather scenarios and derived features.
 cohorts: {A: 0.70, B: 0.15, C: 0.15}
 cohort_use:
   A: [train, val, test]
@@ -10,3 +10,23 @@ crop_years:
   val: [2020, 2020]
   test: [2022, 2024]
 embargo: [2019, 2021]
+
+issue_schedule:
+  first_issue_offset: {early: 120, mid: 170, late: 220}   # days since bloom
+  # Forecasting stops at a fixed day per group (about the 90th percentile of best days),
+  # as farms stop once they have harvested. Never derived from a plot's own best day.
+  last_issue_offset: {early: 320, mid: 400, late: 440}
+  interval_days: 14
+
+scenarios:
+  # Days after the issue date are filled from the same farm's weather k years earlier,
+  # k in [min, max]. k >= 2 keeps every source date before the issue date.
+  analog_year_offsets: [2, 11]
+  climatology_smooth_days: 15     # centered moving average applied to the analog mean
+
+features:
+  gdd_base: 12.0
+  gdd_cap: 36.0
+  hot_day_c: 35.0
+  rain_window_days: 14
+  pre_bloom_days: 14              # weather kept before bloom for rolling features

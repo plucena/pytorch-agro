@@ -1,12 +1,12 @@
 # Synthetic data generator — reference simulator (ARCH.md §3).
 # Variants (§3.6) are deep-merged overrides listed under `variants:`.
 
-version: v0.1
+version: v0.2
 seed: 42
 n_farms: 300
 plots_per_farm: [2, 6]          # inclusive range
 crop_years: [2010, 2024]        # inclusive; crop year = year of the bloom
-weather_dates: ["2010-01-01", "2026-12-31"]
+weather_dates: ["1998-01-01", "2026-12-31"]   # history before 2010 feeds the as-of weather scenarios
 season_days: 480                # curves run from bloom (day 0) to bloom + season_days
 curve_start_day: 100            # first day stored in curves.parquet (issue dates start later)
 tree_age_range: [3, 25]         # plot-seasons outside this age range are not generated

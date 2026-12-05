@@ -14,7 +14,7 @@ CONFIGS = ROOT / "configs"
 SMALL = {
     "n_farms": 14,
     "crop_years": [2010, 2012],
-    "weather_dates": ["2010-01-01", "2014-06-30"],
+    "weather_dates": ["1998-01-01", "2014-06-30"],
 }
 
 
@@ -56,3 +56,30 @@ def make_dataset(tmp_path_factory, processor, data_cfg):
 @pytest.fixture(scope="session")
 def reference(make_dataset):
     return make_dataset("reference")
+
+
+SPAN = {
+    "n_farms": 14,
+    "crop_years": [2017, 2023],  # train 2017-18, embargo 2019, val 2020, embargo 2021, test 2022-23
+    "weather_dates": ["2004-01-01", "2025-06-30"],
+}
+
+
+@pytest.fixture(scope="session")
+def span(make_dataset):
+    """A small dataset whose crop years cover train, val and test."""
+    return make_dataset("reference", SPAN, name="span")
+
+
+@pytest.fixture(scope="session")
+def tables(span, data_cfg, processor):
+    from pytorch_agro.data.dataset import SyntheticTables
+
+    return SyntheticTables(span["dir"], data_cfg, processor)
+
+
+@pytest.fixture(scope="session")
+def normalizer(tables):
+    from pytorch_agro.data.dataset import fit_normalizer
+
+    return fit_normalizer(tables, split="train")

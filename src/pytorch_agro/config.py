@@ -229,12 +229,38 @@ class ProcessorConfig(_Cfg):
 SplitName = Literal["train", "val", "test"]
 
 
+class IssueScheduleCfg(_Cfg):
+    first_issue_offset: dict[Group, int]
+    last_issue_offset: dict[Group, int]
+    interval_days: int
+
+
+class ScenarioCfg(_Cfg):
+    analog_year_offsets: tuple[int, int]
+    climatology_smooth_days: int
+
+    @property
+    def offsets(self) -> list[int]:
+        return list(range(self.analog_year_offsets[0], self.analog_year_offsets[1] + 1))
+
+
+class FeatureCfg(_Cfg):
+    gdd_base: float
+    gdd_cap: float
+    hot_day_c: float
+    rain_window_days: int
+    pre_bloom_days: int
+
+
 class DataConfig(_Cfg):
     cohorts: dict[str, float]
     cohort_use: dict[str, tuple[SplitName, ...]]
     ood_region: str | None
     crop_years: dict[SplitName, tuple[int, int]]
     embargo: tuple[int, ...]
+    issue_schedule: IssueScheduleCfg | None = None
+    scenarios: ScenarioCfg | None = None
+    features: FeatureCfg | None = None
 
     @model_validator(mode="after")
     def _check(self) -> DataConfig:

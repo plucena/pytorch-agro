@@ -30,6 +30,18 @@ Each run writes these files, plus a `DATA_CARD.md` that summarizes the dataset:
 | `curves.parquet` | noise-free daily curves (evaluation only) |
 | `splits.json` | cohorts and crop-year splits |
 
+## Prepare the issue-date dataset
+
+```bash
+.venv/bin/agro prepare --data data/synthetic/v0.2/reference
+```
+
+This step writes two files:
+- **`issues.parquet`:** one row per plot-season and issue date, holding the oracle's best date for that issue date (`t_star_day`) and the lead time.
+- **`normalizer.json`:** scalers and vocabularies, fitted on the train split only.
+
+In Python, `pytorch_agro.data.dataset.IssueDataset` serves items that contain only what was known on each issue date.
+
 ## Configuration
 
 | File | Settings |
