@@ -55,8 +55,11 @@ def forecast_panel(request, ps_id: str):
         tau = int(raw)
     else:
         return HttpResponseBadRequest("tau must be a whole number of days since bloom")
+    mode = request.GET.get("mode", "fixed")
+    if mode not in ("fixed", "ev"):
+        return HttpResponseBadRequest("mode must be 'fixed' or 'ev'")
     try:
-        f = service.forecast(ps_id, tau, processor)
+        f = service.forecast_ev(ps_id, tau, processor) if mode == "ev" else service.forecast(ps_id, tau, processor)
     except OutOfScope as exc:
         return render(request, "forecasts/_forecast_error.html",
                       {"message": f"{exc}. Choose a day between {lo} and {hi}"}, status=400)  # fmt: skip
@@ -80,6 +83,11 @@ def forecast_panel(request, ps_id: str):
         "pick": pick,
         "truth": truth,
         "oracle_date": (f.bloom_date + pd.Timedelta(days=truth.t_star_day)) if truth else None,
+        "interval": (
+            {"p10": f.date_of(f.ev.date_quantiles[0]), "p50": f.date_of(f.ev.date_quantiles[1]),
+             "p90": f.date_of(f.ev.date_quantiles[2]), "width": f.ev.date_quantiles[2] - f.ev.date_quantiles[0]}
+            if f.ev else None
+        ),  # fmt: skip
         "changed": changed,
         "n_known": len(known),
         "last_known": known["sample_date"].max() if len(known) else None,

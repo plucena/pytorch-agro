@@ -191,3 +191,17 @@ def test_hybrid_ev_ignores_future_weather(hybrid, tables, processor):
     other = ev.predict(tables.with_weather(tables.weather.with_values(values)), row)
     assert base.day[0] == other.day[0]
     np.testing.assert_array_equal(base.date_quantiles, other.date_quantiles)
+
+
+def test_draws_do_not_depend_on_the_batch(b3, hybrid, tables):
+    """An issue date gets the same curve samples alone or inside any batch (seeded by its own identity)."""
+    from pytorch_agro.uncertainty import HybridSampler
+
+    issues = tables.issues[tables.issues["split"] == "val"].head(6).reset_index(drop=True)
+    days = tables.curves.days
+    for sampler in (B3Sampler(b3, n_theta=2), HybridSampler(hybrid, n_theta=2)):
+        batch, _ = sampler.sample(tables, issues, [1.0], days)
+        for i in (0, 4):
+            alone, _ = sampler.sample(tables, issues.iloc[[i]].reset_index(drop=True), [1.0], days)
+            for key in ("brix", "acid", "retention"):
+                np.testing.assert_allclose(alone[1.0][key][:, 0], batch[1.0][key][:, i], rtol=1e-5, atol=1e-6)

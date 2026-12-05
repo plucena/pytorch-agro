@@ -62,7 +62,7 @@ This scores the method on every issue date of the split and writes `REPORT.md`, 
 
 ## Web app (local)
 
-A Django app for browsing the synthetic test data and running forecasts with `models/hybrid_v1`. The plan is in `plans/WEBAPP.md`. So far it has the overview page, plot-season browsing (list with filters and a farm map; detail with sample and weather charts), and forecasts: pick a forecast date on a plot-season and see `hybrid_v1`'s predicted curves and recommended harvest date, next to the simulator's truth (true best day and regret), with editable processor limits. The first forecast after the server starts takes about 20 s while the model and data load.
+A Django app for browsing the synthetic test data and running forecasts with `models/hybrid_v1`. The plan is in `plans/WEBAPP.md`. So far it has the overview page, plot-season browsing (list with filters and a farm map; detail with sample and weather charts), and forecasts: pick a forecast date on a plot-season and see `hybrid_v1`'s predicted curves and recommended harvest date, next to the simulator's truth (true best day and regret), with editable processor limits and an expected-value mode that adds an 80% range for the best harvest day. The first forecast after the server starts takes about 20 s while the model and data load.
 
 ```bash
 .venv/bin/pip install -e ".[dev,web]"

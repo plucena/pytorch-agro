@@ -1,7 +1,7 @@
 <div class="forecast-summary">
   <div class="big {% if f.status == 'feasible' %}ok{% else %}warn{% endif %}">
     {% if f.status == "feasible" %}
-      <span class="label">Recommended harvest</span>
+      <span class="label">Recommended harvest{% if f.ev %} (expected value){% endif %}</span>
       <strong>{{ f.recommended_date|date:"D j M Y" }}</strong>
       <span class="muted">day {{ f.day }} since bloom · {{ f.days_ahead }} days after the forecast date</span>
     {% else %}
@@ -12,12 +12,18 @@
   </div>
   <dl class="kv small">
     <dt>Forecast made on</dt><dd>{{ f.issue_date|date:"Y-m-d" }} (day {{ f.tau_day }})</dd>
-    <dt>Expected juice</dt><dd>{{ pick.tons|floatformat:1 }} t/ha on that day</dd>
+    {% if interval %}
+    <dt>Best day, 80% range</dt><dd><strong>{{ interval.p10|date:"j M" }} – {{ interval.p90|date:"j M Y" }}</strong>
+      <span class="muted">(P10–P90, median {{ interval.p50|date:"j M" }}; {{ interval.width|floatformat:0 }} days wide)</span></dd>
+    {% if f.day > f.ev.date_quantiles.2 %}<dt></dt><dd class="muted note">The recommendation is later than the range: the decision keeps a +{{ f.ev.ratio_margin }} safety margin on the ratio limit, while the range describes the true best day under the real limits.</dd>{% endif %}
+    <dt>No feasible day</dt><dd>{% widthratio f.ev.p_no_feasible 1 100 %}% of the samples <span class="muted">(flagged above 50%)</span></dd>
+    {% endif %}
+    <dt>Expected juice</dt><dd>{{ pick.tons|floatformat:1 }} t/ha on that day{% if f.ev %} <span class="muted">(averaged over samples; a rejected load counts as {{ f.processor.infeasible_value }})</span>{% endif %}</dd>
     <dt>At harvest</dt><dd>ratio {{ pick.ratio|floatformat:1 }} · Brix {{ pick.brix|floatformat:1 }} · juice {{ pick.juice|floatformat:3 }} · {{ pick.weight|floatformat:0 }} g · {% widthratio pick.retention 1 100 %}% of fruit still on the tree</dd>
     <dt>Inputs used</dt><dd>{{ n_known }} of {{ n_samples }} samples{% if last_known %} (latest sampled {{ last_known|date:"Y-m-d" }}){% endif %}; weather observed up to {{ f.issue_date|date:"Y-m-d" }}, then the farm's climatology</dd>
-    <dt>Decision rule</dt><dd>fixed safety margin: ratio limit {{ f.processor.ratio_min }} + {{ f.margin }}; candidate days from {{ f.window_start }} (booking lead {{ f.processor.booking_lead_days }} days)</dd>
+    <dt>Decision rule</dt><dd>{% if f.ev %}expected value over {{ f.ev.n_samples }} curve samples (10 weather years × 5 plot-parameter draws), decision spread {{ f.ev.decision_spread }}, ratio limit {{ f.processor.ratio_min }} + {{ f.ev.ratio_margin }}; date range from spread {{ f.ev.interval_spread }} (calibrated to about 80% on val){% else %}fixed safety margin: ratio limit {{ f.processor.ratio_min }} + {{ f.margin }}{% endif %}; candidate days from {{ f.window_start }} (booking lead {{ f.processor.booking_lead_days }} days)</dd>
     {% if changed %}<dt>Custom limits</dt><dd><span class="badge custom">{{ changed|join:", " }}</span>
-      <span class="muted">The +{{ f.margin }} safety margin was tuned on val for the default limits.</span></dd>{% endif %}
+      <span class="muted">The decision settings were tuned on val for the default limits.</span></dd>{% endif %}
   </dl>
 </div>
 {% if truth %}
@@ -33,6 +39,11 @@
         {% else %}meets every quality limit{% endif %}</span></div>
     <div><span class="label">Regret</span><strong class="{% if truth.regret > 0.1 %}bad{% elif truth.regret > 0.02 %}meh{% else %}good{% endif %}">{% widthratio truth.regret 1 100 %}%</strong>
       <span class="muted">of the best day's juice lost · {{ truth.abs_day_error|floatformat:0 }} days from the best day</span></div>
+    {% if interval %}
+    <div><span class="label">Best day inside the 80% range?</span>
+      <strong class="{% if truth.t_star_day >= f.ev.date_quantiles.0 and truth.t_star_day <= f.ev.date_quantiles.2 %}good">yes{% else %}bad">no{% endif %}</strong>
+      <span class="muted">about 8 in 10 should be, if the range is calibrated</span></div>
+    {% endif %}
   </div>
   {% else %}
   <p>No day from the forecast date on truly meets the quality limits{% if f.status == "no_feasible_date" %}, and the model

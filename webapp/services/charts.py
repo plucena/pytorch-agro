@@ -132,6 +132,16 @@ def weather_charts(weather: pd.DataFrame) -> str:
 TRUTH = "#1b7f4c"
 
 
+def _band(fig, x, lo, hi, color, name, row, col, legend=False):
+    """A shaded P10-P90 band."""
+    r, g, b = (int(color[i : i + 2], 16) for i in (1, 3, 5))
+    fig.add_trace(go.Scatter(x=x, y=hi, mode="lines", line=dict(width=0), showlegend=False, hoverinfo="skip"),
+                  row=row, col=col)  # fmt: skip
+    fig.add_trace(go.Scatter(x=x, y=lo, mode="lines", line=dict(width=0), fill="tonexty",
+                             fillcolor=f"rgba({r},{g},{b},0.15)", name=name, showlegend=legend, legendgroup=name,
+                             hoverinfo="skip"), row=row, col=col)  # fmt: skip
+
+
 def forecast_charts(f, samples: pd.DataFrame, truth=None) -> str:
     """Forecast panel: J(d) on top, then the predicted curves with the plot's samples.
 
@@ -168,6 +178,17 @@ def forecast_charts(f, samples: pd.DataFrame, truth=None) -> str:
                                  hovertemplate="day %{x} · %{customdata}<br>%{y:,.0f} kg/ha<extra>" + name + "</extra>"),
                       row=1, col=1)  # fmt: skip
     fig.add_vrect(x0=days[0], x1=f.window_start, fillcolor="#8a94a3", opacity=0.08, line_width=0, row=1, col=1)
+    if f.ev is not None:
+        lo, hi = f.ev.bands["juice_kg_ha"]
+        _band(fig, days, lo, hi, "#2f6db5", "J range across samples (P10–P90)", 1, 1, legend=True)
+        fig.add_trace(go.Scatter(x=days, y=f.ev.expected_value, name="expected value (rejection risk counted)",
+                                 line=dict(color="#7c4dbd", width=2.2), customdata=dates,
+                                 hovertemplate="day %{x} · %{customdata}<br>expected %{y:,.0f} kg/ha<extra></extra>"),
+                      row=1, col=1)  # fmt: skip
+        q10, _, q90 = f.ev.date_quantiles
+        fig.add_vrect(x0=q10, x1=q90, fillcolor=ORANGE, opacity=0.12, line_width=0, row=1, col=1,
+                      annotation_text="best day, 80% range", annotation_position="top left",
+                      annotation_font_size=10)  # fmt: skip
     if truth is not None:
         fig.add_trace(go.Scatter(x=truth.days, y=truth.juice_kg_ha, name="true (simulator)", legendgroup="truth",
                                  line=dict(color=TRUTH, width=1.8, dash="dash"), customdata=dates,
@@ -193,6 +214,8 @@ def forecast_charts(f, samples: pd.DataFrame, truth=None) -> str:
               ("weight_g", "weight_g", 3, 2), ("retention", None, 3, 3)]  # fmt: skip
     for key, sample_col, r, c in panels:
         y = f.ratio if key == "ratio" else f.curves[key]
+        if f.ev is not None:
+            _band(fig, days, *f.ev.bands[key], "#2f6db5", "forecast range (P10–P90)", r, c, legend=(r, c) == (2, 1))
         fig.add_trace(go.Scatter(x=days, y=y, mode="lines", line=dict(color=BLUE, width=2.2), name="forecast",
                                  showlegend=(r, c) == (2, 1), legendgroup="forecast", customdata=dates,
                                  hovertemplate="day %{x} · %{customdata}<br>forecast %{y:.3f}<extra></extra>"),

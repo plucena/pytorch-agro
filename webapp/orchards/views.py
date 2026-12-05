@@ -149,5 +149,14 @@ def plot_detail(request, ps_id: str):
         "limits": limits,
         "tau_min": tau_min,
         "tau_max": tau_max,
-        "first_tau": issue_dates[0]["tau_day"] if issue_dates else tau_min,
+        "first_tau": _initial_tau(request, issue_dates, tau_min, tau_max),
+        "initial_mode": "ev" if request.GET.get("mode") == "ev" else "fixed",
     })  # fmt: skip
+
+
+def _initial_tau(request, issue_dates, lo: int, hi: int) -> int:
+    """The forecast day to open with: ?tau= if valid, else the first scheduled date."""
+    raw = request.GET.get("tau", "")
+    if raw.isdigit() and lo <= int(raw) <= hi:
+        return int(raw)
+    return issue_dates[0]["tau_day"] if issue_dates else lo

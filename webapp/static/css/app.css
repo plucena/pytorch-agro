@@ -89,3 +89,11 @@ a { color: var(--orange-dark); }
 .truth-grid .label { font-size: .8rem; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
 .truth-grid strong { font-size: 1.25rem; }
 .good { color: #1b7f4c; } .meh { color: var(--orange-dark); } .bad { color: var(--error); }
+
+/* W5: decision mode */
+.options-row { flex-wrap: wrap; }
+.segmented { display: inline-flex; border: 1px solid var(--line); border-radius: 999px; overflow: hidden; background: var(--card); }
+.segmented label { padding: .3rem .8rem; cursor: pointer; font-size: .9rem; }
+.segmented input { accent-color: var(--orange); margin-right: .3rem; }
+.segmented label:has(input:checked) { background: #fff3e3; color: var(--orange-dark); }
+.note { font-size: .85rem; }

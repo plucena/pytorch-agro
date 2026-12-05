@@ -23,8 +23,26 @@ from pytorch_agro.decision.rule import CURVE_KEYS, FEASIBLE, decide, objective_v
 from pytorch_agro.evaluate import decision_processor, score_issues
 from pytorch_agro.models.base import CurvePrediction
 from pytorch_agro.train import MaturationNetForecaster
+from pytorch_agro.uncertainty import DecisionPrediction, HybridSampler, ev_decide
 
 CURVE_CACHE_SIZE = 512
+SAMPLE_CACHE_SIZE = 64
+BAND_KEYS = CURVE_KEYS + ("ratio", "juice_kg_ha")
+
+
+@dataclass
+class EVInfo:
+    """Expected-value decision details (milestone 8b settings from models/hybrid_v1/decision.json)."""
+
+    decision_spread: float
+    ratio_margin: float
+    interval_spread: float
+    n_samples: int
+    date_quantiles: tuple[float, float, float]  # P10, P50, P90 of the true best day (real limits)
+    p_no_feasible: float
+    expected_value: np.ndarray  # (D,) mean over decision samples of J if the day meets the decision limits
+    p_feasible: np.ndarray  # (D,) share of interval samples meeting the real limits on each day
+    bands: dict[str, tuple[np.ndarray, np.ndarray]]  # key -> (P10, P90) per day, from the interval samples
 
 
 class OutOfScope(LookupError):
@@ -48,6 +66,11 @@ class Forecast:
     value: float  # J on the recommended day
     margin: float
     processor: dict
+    mode: str = "fixed"  # "fixed" (safety margin) or "ev" (expected value over curve samples)
+    ev: EVInfo | None = None
+
+    def date_of(self, day: float) -> pd.Timestamp:
+        return self.bloom_date + pd.Timedelta(days=int(round(day)))
 
     @property
     def recommended_date(self) -> pd.Timestamp:
@@ -101,6 +124,9 @@ class ModelService:
         )["fruits_per_ha"]
         self._predict_lock = threading.Lock()
         self._curves: OrderedDict[tuple[str, int], CurvePrediction] = OrderedDict()
+        self._samples: OrderedDict[tuple[str, int], tuple[dict, np.ndarray]] = OrderedDict()
+        self.ev_settings = (getattr(self.model, "decision_settings", None) or {}).get("expected_value")
+        self.sampler = HybridSampler(self.model, device="cpu") if self.ev_settings else None
         self.network_calls = 0  # how many times the network actually ran (changing limits must not add any)
         self.load_seconds = time.time() - t0
 
@@ -173,6 +199,64 @@ class ModelService:
             processor=processor.model_dump(),
         )
 
+    def curve_samples(self, ps_id: str, tau_day: int) -> tuple[dict, np.ndarray]:
+        """Curve samples at the decision and interval spreads, cached per (plot-season, issue day).
+
+        Same call as EVForecaster: one issue, spreads in sorted order, so the random draws are identical.
+        """
+        key = (ps_id, int(tau_day))
+        spreads = sorted({float(self.ev_settings["decision_spread"]), float(self.ev_settings["interval_spread"])})
+        with self._predict_lock:
+            if key in self._samples:
+                self._samples.move_to_end(key)
+                return self._samples[key]
+            issues = pd.DataFrame({"ps_id": [ps_id], "tau_day": [int(tau_day)]})
+            out, fruits = self.sampler.sample(self.tables, issues, spreads, self.tables.curves.days)
+            self.network_calls += 1
+            self._samples[key] = (out, fruits)
+            if len(self._samples) > SAMPLE_CACHE_SIZE:
+                self._samples.popitem(last=False)
+            return out, fruits
+
+    def forecast_ev(self, ps_id: str, tau_day: int, processor: ProcessorConfig | None = None) -> Forecast:
+        """Expected-value decision with date intervals (milestone 8b), on top of the point forecast."""
+        if not self.ev_settings:
+            raise OutOfScope("this model has no expected-value settings in decision.json")
+        processor = processor or self.processor
+        f = self.forecast(ps_id, tau_day, processor)  # validates scope and range; point curves for the charts
+        cfg = self.ev_settings
+        c_dec, c_int, m = float(cfg["decision_spread"]), float(cfg["interval_spread"]), float(cfg["ratio_margin"])
+        samples, fruits = self.curve_samples(ps_id, tau_day)
+        tau = np.array([int(tau_day)])
+        dec_proc = decision_processor(processor, m)
+        day, status, _, _ = ev_decide(samples[c_dec], fruits, f.days, tau, dec_proc, processor)
+        _, _, q, p_nf = ev_decide(samples[c_int], fruits, f.days, tau, dec_proc, processor)
+
+        def J(sample):
+            return objective_values(sample, np.broadcast_to(fruits, sample["brix"].shape[:2]), processor)[:, 0, :]
+
+        from pytorch_agro.decision.rule import constraint_violation
+
+        J_dec, J_int = J(samples[c_dec]), J(samples[c_int])
+        viol_dec = constraint_violation(samples[c_dec], dec_proc)[:, 0, :]
+        expected = np.where(viol_dec <= 0, J_dec, processor.infeasible_value * J_dec).mean(axis=0)
+        p_feasible = (constraint_violation(samples[c_int], processor)[:, 0, :] <= 0).mean(axis=0)
+        series = {k: samples[c_int][k][:, 0, :] for k in CURVE_KEYS}
+        series["ratio"] = series["brix"] / np.maximum(series["acid"], 1e-6)
+        series["juice_kg_ha"] = J_int
+        bands = {k: (np.percentile(v, 10, axis=0), np.percentile(v, 90, axis=0)) for k, v in series.items()}
+
+        f.mode = "ev"
+        f.margin = m
+        f.day, f.status = int(day[0]), str(status[0])
+        f.value = float(expected[int(day[0]) - int(f.days[0])])
+        f.ev = EVInfo(
+            decision_spread=c_dec, ratio_margin=m, interval_spread=c_int, n_samples=int(samples[c_dec]["brix"].shape[0]),
+            date_quantiles=tuple(float(x) for x in q[0]), p_no_feasible=float(p_nf[0]), expected_value=expected,
+            p_feasible=p_feasible, bands=bands,
+        )  # fmt: skip
+        return f
+
     def truth(self, f: Forecast) -> Truth:
         """The simulator's truth for a forecast, scored exactly like `agro backtest`.
 
@@ -182,8 +266,13 @@ class ModelService:
         processor = ProcessorConfig.model_validate(f.processor)
         issues = pd.DataFrame({"ps_id": [f.ps_id], "tau_day": [f.tau_day]})
         issues = oracle_for_issues(self.tables.curves, self.true_fruits, issues, processor)
-        pred = self.predicted_curves(f.ps_id, f.tau_day)
-        row = score_issues(issues, pred, self.tables.curves, self.true_fruits, processor, margin=self.margin).iloc[0]
+        if f.mode == "ev":  # scored like the expected-value backtest: the decision is final, no extra margin
+            q = np.array([f.ev.date_quantiles])
+            pred = DecisionPrediction(np.array([f.day]), np.array([f.status]), q, np.array([f.ev.p_no_feasible]))
+            row = score_issues(issues, pred, self.tables.curves, self.true_fruits, processor).iloc[0]
+        else:
+            pred = self.predicted_curves(f.ps_id, f.tau_day)
+            row = score_issues(issues, pred, self.tables.curves, self.true_fruits, processor, margin=self.margin).iloc[0]
         rows = self.tables.curves.rows([f.ps_id])
         true = {k: v[0].astype(float) for k, v in self.tables.curves.curves_for(rows).items()}
         J = objective_values({k: v[None, :] for k, v in true.items()}, np.array([self.true_fruits[f.ps_id]]), processor)[0]

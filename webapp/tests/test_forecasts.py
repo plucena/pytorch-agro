@@ -151,3 +151,76 @@ class LimitsAndTogglePanelTests(ForecastTestCase):
         for name in ("ratio_min", "ratio_max", "juice_min", "brix_min", "booking_lead_days", "infeasible_value", "objective"):
             self.assertContains(r, f'name="{name}"')
         self.assertContains(r, 'name="truth" value="1" checked')
+
+
+# ---------------------------------------------------------------------- W5: expected-value mode
+
+
+class ExpectedValueTests(ForecastTestCase):
+    def ev_forecaster(self):
+        from pytorch_agro.uncertainty import EVForecaster
+
+        s = self.service
+        cfg = s.ev_settings
+        ev = EVForecaster(s.sampler, s.processor, log=lambda _: None)
+        ev.spread_, ev.margin_, ev.interval_spread_ = cfg["decision_spread"], cfg["ratio_margin"], cfg["interval_spread"]
+        return ev
+
+    def test_matches_the_library_in_a_batch(self):
+        """Same day, status, date range and P(no feasible) as EVForecaster scoring the issues together."""
+        issues = pd.DataFrame(self.some_issues(4), columns=["ps_id", "tau_day"])
+        batch = self.ev_forecaster().predict(self.service.tables, issues)
+        for i, (ps_id, tau) in enumerate(issues.itertuples(index=False)):
+            f = self.service.forecast_ev(ps_id, tau)
+            self.assertEqual((f.day, f.status), (int(batch.day[i]), str(batch.status[i])))
+            np.testing.assert_allclose(f.ev.date_quantiles, batch.date_quantiles[i])
+            self.assertAlmostEqual(f.ev.p_no_feasible, float(batch.p_no_feasible[i]))
+            q10, q50, q90 = f.ev.date_quantiles
+            self.assertTrue(q10 <= q50 <= q90)
+
+    def test_truth_is_scored_like_the_expected_value_backtest(self):
+        from pytorch_agro.decision.oracle import oracle_for_issues
+        from pytorch_agro.evaluate import score_issues
+
+        s = self.service
+        issues = pd.DataFrame(self.some_issues(4), columns=["ps_id", "tau_day"])
+        pred = self.ev_forecaster().predict(s.tables, issues)
+        scored = score_issues(oracle_for_issues(s.tables.curves, s.true_fruits, issues, s.processor), pred,
+                              s.tables.curves, s.true_fruits, s.processor)  # fmt: skip
+        for i, (ps_id, tau) in enumerate(issues.itertuples(index=False)):
+            t = s.truth(s.forecast_ev(ps_id, tau))
+            ref = scored.iloc[i]
+            self.assertEqual(t.t_star_day, ref["t_star_day"])
+            if t.regret is None:
+                self.assertTrue(np.isnan(ref["regret"]))
+            else:
+                self.assertAlmostEqual(t.regret, ref["regret"], places=9)
+
+    def test_samples_are_cached_and_limits_rerun_only_the_decision(self):
+        s = self.service
+        ps_id, tau = self.some_issues(1)[0]
+        s.forecast_ev(ps_id, tau)
+        calls = s.network_calls
+        s.forecast_ev(ps_id, tau)
+        s.forecast_ev(ps_id, tau, s.processor.model_copy(update={"ratio_min": 12.0}))
+        self.assertEqual(s.network_calls, calls)
+
+    def test_panel_in_expected_value_mode(self):
+        ps = PlotSeason.objects.first()
+        url = reverse("forecast_panel", args=[ps.ps_id])
+        r = self.client.get(url, {"mode": "ev"})
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.context["f"].mode, "ev")
+        self.assertContains(r, "80% range")
+        self.assertContains(r, "Best day inside the 80% range?")
+        self.assertNotContains(self.client.get(url), "80% range")  # fixed mode is the default
+        self.assertEqual(self.client.get(url, {"mode": "other"}).status_code, 400)
+
+    def test_detail_page_url_presets(self):
+        ps = PlotSeason.objects.first()
+        d = ps.issue_dates.order_by("issue_idx")[2]
+        r = self.client.get(reverse("plot_detail", args=[ps.ps_id]), {"mode": "ev", "tau": d.tau_day})
+        self.assertContains(r, f"?tau={d.tau_day}&mode=ev")
+        self.assertContains(r, 'value="ev" checked')
+        r = self.client.get(reverse("plot_detail", args=[ps.ps_id]), {"tau": "99999"})  # out of range: ignored
+        self.assertEqual(r.context["first_tau"], ps.issue_dates.order_by("issue_idx").first().tau_day)

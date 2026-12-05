@@ -24,6 +24,8 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
+import zlib
+
 import numpy as np
 import pandas as pd
 import torch
@@ -41,6 +43,14 @@ from pytorch_agro.decision.rule import (
 from pytorch_agro.models.inputs import CH
 
 SPREADS = (0.5, 1.0, 1.5, 2.0, 3.0, 4.0)
+
+
+def issue_rng(seed: int, ps_id: str, tau_day: int) -> np.random.Generator:
+    """Random draws for one issue date, determined by the issue itself (plot-season and issue day) only.
+
+    The result for an issue date is then the same whether it is sampled alone or in any batch.
+    """
+    return np.random.default_rng([seed, zlib.crc32(str(ps_id).encode("utf-8")), int(tau_day)])
 MARGINS = (0.0, 0.25, 0.5, 0.75, 1.0, 1.5)
 POSITIVE = ("weight_g", "acid", "retention")  # widened in log space
 
@@ -116,7 +126,7 @@ class B3Sampler:
             item = tables.item(ps, int(tau), "climatology")
             post = self.b3.posterior(item, tables.season_days)
             fruits[i] = post["fruits_per_ha"]
-            rng = np.random.default_rng([self.seed, i, int(tau)])
+            rng = issue_rng(self.seed, ps, int(tau))
             z = rng.standard_normal((self.n_theta, len(post["theta"])))
             L = np.linalg.cholesky(post["cov"] + 1e-9 * np.eye(len(post["theta"])))
             g_series = [tables.item(ps, int(tau), k)["daily"][:, CH["cum_gdd"]] for k in offsets]
@@ -190,8 +200,9 @@ class HybridSampler:
         S, n = len(offsets) * self.n_theta, len(issues)
         out = {c: {k: np.empty((S, n, len(days)), dtype=np.float32) for k in CURVE_KEYS} for c in spreads}
         fruits = np.empty(n)
-        rng = np.random.default_rng([self.seed, n, int(issues["tau_day"].sum())])
-        z = torch.tensor(rng.standard_normal((n, self.n_theta, 6)), dtype=torch.float32, device=self.device)
+        draws = [issue_rng(self.seed, ps, tau).standard_normal((self.n_theta, 6))
+                 for ps, tau in zip(issues["ps_id"], issues["tau_day"])]  # fmt: skip
+        z = torch.tensor(np.stack(draws), dtype=torch.float32, device=self.device)
         day_idx = torch.as_tensor(days, device=self.device)
         with torch.no_grad():
             for si, k in enumerate(offsets):
