@@ -103,7 +103,8 @@ def simulate_curves(cfg: SynthConfig, ps: pd.DataFrame, farms: pd.DataFrame, wea
     )
     growth = logistic((G - m.weight_g50_frac * M) / (m.weight_s_frac * M))
     delta = m.juice_decline_delta_frac * M
-    dehydration = 1.0 - m.weight_loss_max * np.clip((G - M - delta) / (m.weight_loss_ramp_frac * M), 0.0, 1.0)
+    onset = m.weight_loss_onset_frac * M
+    dehydration = 1.0 - m.weight_loss_max * np.clip((G - onset) / (m.weight_loss_ramp_frac * M), 0.0, 1.0)
     weight = wmax * growth * dehydration
 
     # --- juice content

@@ -105,6 +105,25 @@ def _backtest(args: argparse.Namespace) -> int:
     return 0
 
 
+def _stress(args: argparse.Namespace) -> int:
+    from pytorch_agro.stress import run_stress, write_stress_report
+
+    if args.split in ("test", "test_ood") and not args.final:
+        raise SystemExit("the test splits are scored once, for the final report: pass --final to confirm")
+    root = Path(args.data_root)
+    found = {p.parent.name: p.parent for p in sorted(root.glob("*/issues.parquet"))}
+    variants = args.variants.split(",") if args.variants else sorted(found)
+    missing = [v for v in variants if v not in found]
+    if missing or "reference" not in variants:
+        raise SystemExit(f"need prepared datasets under {root} for: reference, {', '.join(missing)}")
+    methods = {m: (lambda m=m: _make_method(m)) for m in args.methods.split(",")}
+    processor = load_processor_config(args.processor)
+    results = run_stress({v: found[v] for v in variants}, methods, processor, load_data_config(args.data_config), args.split)
+    report = write_stress_report(Path(args.out) / root.name / args.split, results, args.split)
+    print(f"wrote {report}")
+    return 0
+
+
 def _not_yet(milestone: str):
     def run(_: argparse.Namespace) -> int:
         print(f"not implemented yet (milestone {milestone} in plans/ARCH.md §8)", file=sys.stderr)
@@ -147,6 +166,17 @@ def build_parser() -> argparse.ArgumentParser:
     b.add_argument("--processor", default="configs/processor.yaml")
     b.add_argument("--data-config", default="configs/data.yaml")
     b.set_defaults(func=_backtest)
+
+    st = sub.add_parser("stress", help="fit methods on the reference simulator and score them on every variant")
+    st.add_argument("--data-root", required=True, help="folder holding prepared variants, e.g. data/synthetic/v0.2")
+    st.add_argument("--methods", default=",".join(BASELINES))
+    st.add_argument("--variants", default=None, help="comma-separated; default: every prepared variant")
+    st.add_argument("--split", default="val", choices=["val", "test", "test_ood"])
+    st.add_argument("--final", action="store_true")
+    st.add_argument("--out", default="runs/stress")
+    st.add_argument("--processor", default="configs/processor.yaml")
+    st.add_argument("--data-config", default="configs/data.yaml")
+    st.set_defaults(func=_stress)
 
     for name, milestone in [("train", "7"), ("predict", "7")]:
         sub.add_parser(name, help=f"(milestone {milestone})").set_defaults(func=_not_yet(milestone))

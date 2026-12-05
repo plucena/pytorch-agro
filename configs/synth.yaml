@@ -100,6 +100,7 @@ maturation:
   load_exponent: 0.15
   hlb_weight_coef: 0.25
   weight_loss_max: 0.0          # >0 only in the late_weight_loss variant
+  weight_loss_onset_frac: 1.12  # dehydration starts at this multiple of the maturity GDD
   weight_loss_ramp_frac: 0.5
   juice_start: 0.30
   juice_mid_frac: 0.75
@@ -167,6 +168,6 @@ variants:
   alt_drop:
     maturation: {drop_post: 0.006, drop_hlb_mult: 5.0}
   late_weight_loss:
-    maturation: {weight_loss_max: 0.075}
+    maturation: {weight_loss_max: 0.10, weight_loss_onset_frac: 1.0, weight_loss_ramp_frac: 0.3}
   harvest_censored:
     observation: {harvest_censored: true}

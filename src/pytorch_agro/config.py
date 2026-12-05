@@ -125,6 +125,7 @@ class MaturationCfg(_Cfg):
     load_exponent: float
     hlb_weight_coef: float
     weight_loss_max: float
+    weight_loss_onset_frac: float
     weight_loss_ramp_frac: float
     juice_start: float
     juice_mid_frac: float
