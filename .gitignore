@@ -1,6 +1,6 @@
-plans/
-data/
-runs/
+/plans/
+/data/
+/runs/
 .venv/
 __pycache__/
 *.egg-info/
