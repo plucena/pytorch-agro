@@ -19,6 +19,10 @@ SORTS = {
     "ps_id": "ps_id", "crop_year": "crop_year", "variety": "variety", "region": "farm__region",
     "hlb": "hlb_incidence", "-hlb": "-hlb_incidence", "bloom": "bloom_date",
 }  # fmt: skip
+SORT_LABELS = [
+    ("ps_id", "plot-season id"), ("crop_year", "crop year"), ("variety", "variety"), ("region", "region"),
+    ("bloom", "bloom date"), ("hlb", "Huanglongbing (HLB), lowest first"), ("-hlb", "Huanglongbing (HLB), highest first"),
+]  # fmt: skip
 PAGE_SIZE = 50
 
 
@@ -61,7 +65,7 @@ def _filter_options() -> dict:
         "varieties": _distinct(PlotSeason, "variety"),
         "crop_years": _distinct(PlotSeason, "crop_year"),
         "hlb_buckets": [name for name, _, _ in HLB_BUCKETS],
-        "sorts": list(SORTS),
+        "sorts": SORT_LABELS,
     }
 
 

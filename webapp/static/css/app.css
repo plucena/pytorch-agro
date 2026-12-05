@@ -72,3 +72,4 @@ a { color: var(--orange-dark); }
 .kv.small { font-size: .9rem; grid-template-columns: 9rem 1fr; }
 .error-box { background: #fdecec; border-color: #f4b9b9; }
 .loading { padding: 2rem 0; text-align: center; }
+.th-sub { font-weight: 400; font-size: .78em; color: var(--muted); }

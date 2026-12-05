@@ -16,7 +16,7 @@
       <dt>Season window</dt><dd>to {{ season_end|date:"Y-m-d" }} (480 days)</dd>
       <dt>Crop load</dt><dd>{{ ps.crop_load_fruits_per_tree|floatformat:0 }} fruits/tree <span class="muted">(known {{ ps.crop_load_available_from|date:"Y-m-d" }})</span></dd>
       <dt>Leaf N</dt><dd>{{ ps.leaf_n_g_kg|floatformat:1 }} g/kg <span class="muted">(known {{ ps.leaf_n_available_from|date:"Y-m-d" }})</span></dd>
-      <dt>HLB (greening)</dt><dd>{% widthratio ps.hlb_incidence 1 100 %}% of trees <span class="muted">(survey {{ ps.hlb_available_from|date:"Y-m-d" }})</span></dd>
+      <dt>Huanglongbing (HLB, citrus greening)</dt><dd>{% widthratio ps.hlb_incidence 1 100 %}% of trees <span class="muted">(survey {{ ps.hlb_available_from|date:"Y-m-d" }})</span></dd>
       <dt>CVC</dt><dd>{% widthratio ps.cvc_incidence 1 100 %}%</dd>
       <dt>Samples</dt><dd>{{ n_samples }}</dd>
     </dl>

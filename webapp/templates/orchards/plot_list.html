@@ -23,10 +23,10 @@
     {% for v in options.varieties %}<option value="{{ v }}" {% if active.variety == v %}selected{% endif %}>{{ v }}</option>{% endfor %}</select>
   <select name="crop_year"><option value="">Any crop year</option>
     {% for y in options.crop_years %}<option value="{{ y }}" {% if active.crop_year == y|stringformat:"s" %}selected{% endif %}>{{ y }}</option>{% endfor %}</select>
-  <select name="hlb"><option value="">Any HLB</option>
-    {% for h in options.hlb_buckets %}<option value="{{ h }}" {% if active.hlb == h %}selected{% endif %}>HLB {{ h }}</option>{% endfor %}</select>
+  <select name="hlb" title="Huanglongbing (HLB), also called citrus greening: share of the plot's trees infected"><option value="">Any Huanglongbing (HLB) level</option>
+    {% for h in options.hlb_buckets %}<option value="{{ h }}" {% if active.hlb == h %}selected{% endif %}>Huanglongbing (HLB) {{ h }}</option>{% endfor %}</select>
   <select name="sort">
-    {% for s in options.sorts %}<option value="{{ s }}" {% if sort == s %}selected{% endif %}>sort: {{ s }}</option>{% endfor %}</select>
+    {% for value, label in options.sorts %}<option value="{{ value }}" {% if sort == value %}selected{% endif %}>sort by {{ label }}</option>{% endfor %}</select>
   <a class="reset" href="{% url 'plot_list' %}">reset</a>
 </form>
 <div id="results">{% include "orchards/_plot_results.html" %}</div>
