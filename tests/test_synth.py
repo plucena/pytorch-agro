@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import numpy as np
 import pandas as pd
+import pytest
 
 from pytorch_agro.config import synth_variants
 from pytorch_agro.decision.rule import FEASIBLE
@@ -90,6 +91,7 @@ def test_static_availability_dates(reference):
     assert (p["leaf_n_available_from"] < p["bloom_date"]).all()
 
 
+@pytest.mark.slow
 def test_schedules_do_not_depend_on_maturity(make_dataset, reference):
     """Changing the hidden maturity GDD changes the curves but not bloom or sampling dates."""
     cfg = reference["cfg"]
@@ -103,12 +105,14 @@ def test_schedules_do_not_depend_on_maturity(make_dataset, reference):
     assert (other["truth"]["maturity_gdd"] > reference["truth"]["maturity_gdd"]).all()
 
 
+@pytest.mark.slow
 def test_retention_switch_removes_fruit_counts(make_dataset):
     d = make_dataset("reference", {"observe_retention": False}, name="no_retention")
     assert d["samples"]["fruit_count_mean"].isna().all()
     assert d["samples"]["fruit_drop_count"].isna().all()
 
 
+@pytest.mark.slow
 def test_harvest_censored_stops_sampling_at_grower_harvest(make_dataset):
     d = make_dataset("harvest_censored")
     s = d["samples"].merge(d["plots"][["ps_id", "grower_harvest_date"]], on="ps_id")
@@ -116,6 +120,7 @@ def test_harvest_censored_stops_sampling_at_grower_harvest(make_dataset):
     assert (s["sample_date"] <= s["grower_harvest_date"]).all()
 
 
+@pytest.mark.slow
 def test_late_weight_loss_variant_loses_weight(make_dataset):
     d = make_dataset("late_weight_loss")
     c = d["curves"].sort_values(["ps_id", "day"])
@@ -124,6 +129,7 @@ def test_late_weight_loss_variant_loses_weight(make_dataset):
     assert ((last / peak) < 0.99).mean() > 0.3
 
 
+@pytest.mark.slow
 def test_generation_is_deterministic(make_dataset, reference):
     again = make_dataset("reference", {}, name="reference_again")
     pd.testing.assert_frame_equal(reference["samples"], again["samples"])

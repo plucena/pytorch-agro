@@ -41,6 +41,7 @@ def test_issue_schedule_rules(tables, data_cfg, processor):
     assert ((i["tau_day"] - first) % sched.interval_days == 0).all()
 
 
+@pytest.mark.slow
 def test_issue_schedule_ignores_maturity(make_dataset, data_cfg, processor):
     """Issue dates come from bloom and variety group only."""
     from .conftest import SPAN

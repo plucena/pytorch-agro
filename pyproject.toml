@@ -29,3 +29,4 @@ packages = ["src/pytorch_agro"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+markers = ["slow: generates extra datasets; skip with -m \"not slow\""]

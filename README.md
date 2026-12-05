@@ -71,5 +71,6 @@ This scores the method on every issue date of the split and writes `REPORT.md`, 
 ## Tests
 
 ```bash
-.venv/bin/pytest -q
+.venv/bin/pytest -q                 # everything (about 4 minutes)
+.venv/bin/pytest -q -m "not slow"   # skips tests that generate extra datasets
 ```

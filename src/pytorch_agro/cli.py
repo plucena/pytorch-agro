@@ -5,6 +5,8 @@ from __future__ import annotations
 import argparse
 import sys
 import time
+
+import pandas as pd
 from pathlib import Path
 
 from pytorch_agro.config import load_data_config, load_processor_config, load_synth_config, synth_variants
@@ -57,11 +59,15 @@ def _make_method(name: str):
     baselines = {"b0_calendar": CalendarBaseline, "b1_gdd": GddBaseline, "b2_gbm": GbmBaseline, "b3_curves": CurveBaseline}
     if name in baselines:
         return baselines[name]()
+    if name.startswith("maturation_net:"):
+        from pytorch_agro.train import MaturationNetForecaster
+
+        return MaturationNetForecaster.load(Path(name.split(":", 1)[1]), load_processor_config("configs/processor.yaml"))
     if name == "oracle_curves":
         return OracleCurves()
     if name.startswith("oracle_shift_"):
         return ShiftedOracle(int(name.removeprefix("oracle_shift_")))
-    raise SystemExit(f"unknown method {name!r}; available: {', '.join(BASELINES)}, oracle_curves, oracle_shift_<days>")
+    raise SystemExit(f"unknown method {name!r}; available: {', '.join(BASELINES)}, maturation_net:<checkpoint>, oracle_curves, oracle_shift_<days>")
 
 
 def _backtest(args: argparse.Namespace) -> int:
@@ -124,12 +130,57 @@ def _stress(args: argparse.Namespace) -> int:
     return 0
 
 
-def _not_yet(milestone: str):
-    def run(_: argparse.Namespace) -> int:
-        print(f"not implemented yet (milestone {milestone} in plans/ARCH.md §8)", file=sys.stderr)
-        return 2
+def _train(args: argparse.Namespace) -> int:
+    from pytorch_agro.config import load_model_config
+    from pytorch_agro.data.dataset import SyntheticTables
+    from pytorch_agro.train import MaturationNetForecaster, history_frame
 
-    return run
+    processor = load_processor_config(args.processor)
+    overrides = {"device": args.device} if args.device else {}
+    if args.max_epochs:
+        overrides["max_epochs"] = args.max_epochs
+    cfg = load_model_config(args.config, overrides)
+    tables = SyntheticTables(Path(args.data), load_data_config(args.data_config), processor)
+    out = Path(args.out)
+    out.mkdir(parents=True, exist_ok=True)
+    log_file = (out / "train.log").open("w", encoding="utf-8")
+
+    def log(line: str) -> None:
+        print(line, flush=True)
+        log_file.write(line + "\n")
+        log_file.flush()
+
+    forecaster = MaturationNetForecaster(cfg, processor, log=log).fit(tables)
+    forecaster.save(out / "model.pt")
+    history_frame(forecaster).to_csv(out / "history.csv", index=False)
+    log(f"best val regret {forecaster.best_val_regret_:.4f} (margin {forecaster.val_margin_}); saved {out / 'model.pt'}")
+    return 0
+
+
+def _predict(args: argparse.Namespace) -> int:
+    from pytorch_agro.data.dataset import SyntheticTables
+    from pytorch_agro.decision.rule import decide
+    from pytorch_agro.evaluate import decision_processor
+    from pytorch_agro.train import MaturationNetForecaster
+
+    processor = load_processor_config(args.processor)
+    tables = SyntheticTables(Path(args.data), load_data_config(args.data_config), processor)
+    forecaster = MaturationNetForecaster.load(Path(args.checkpoint), processor)
+    issues = tables.issues[tables.issues["split"] == args.split].reset_index(drop=True)
+    pred = forecaster.predict(tables, issues)
+    margin = forecaster.val_margin_ or 0.0
+    dec = decide(pred.curves, pred.fruits_per_ha, pred.days, issues["tau_day"].to_numpy(),
+                 decision_processor(processor, margin))  # fmt: skip
+    out = issues[["ps_id", "issue_idx", "tau_day", "issue_date"]].assign(
+        recommended_day=dec.day,
+        status=dec.status,
+        recommended_date=lambda d: tables.plots.set_index("ps_id").loc[d["ps_id"], "bloom_date"].to_numpy()
+        + pd.to_timedelta(dec.day, unit="D").to_numpy(),
+    )
+    Path(args.out).parent.mkdir(parents=True, exist_ok=True)
+    out.to_csv(args.out, index=False)
+    print(f"wrote {len(out)} recommendations (safety margin {margin}) to {args.out}")
+    return 0
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -178,8 +229,24 @@ def build_parser() -> argparse.ArgumentParser:
     st.add_argument("--data-config", default="configs/data.yaml")
     st.set_defaults(func=_stress)
 
-    for name, milestone in [("train", "7"), ("predict", "7")]:
-        sub.add_parser(name, help=f"(milestone {milestone})").set_defaults(func=_not_yet(milestone))
+    t = sub.add_parser("train", help="train MaturationNet on the train split, early-stopped on val regret")
+    t.add_argument("--data", required=True)
+    t.add_argument("--config", default="configs/model.yaml")
+    t.add_argument("--out", required=True, help="run folder, e.g. runs/train/net_v1")
+    t.add_argument("--device", default=None, choices=["cpu", "mps", "cuda"])
+    t.add_argument("--max-epochs", type=int, default=None)
+    t.add_argument("--processor", default="configs/processor.yaml")
+    t.add_argument("--data-config", default="configs/data.yaml")
+    t.set_defaults(func=_train)
+
+    pd_ = sub.add_parser("predict", help="write harvest recommendations from a trained checkpoint")
+    pd_.add_argument("--data", required=True)
+    pd_.add_argument("--checkpoint", required=True)
+    pd_.add_argument("--split", default="val", choices=["train", "val", "test", "test_ood"])
+    pd_.add_argument("--out", required=True, help="CSV path")
+    pd_.add_argument("--processor", default="configs/processor.yaml")
+    pd_.add_argument("--data-config", default="configs/data.yaml")
+    pd_.set_defaults(func=_predict)
     return parser
 
 

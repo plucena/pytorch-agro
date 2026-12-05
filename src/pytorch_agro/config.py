@@ -329,3 +329,37 @@ def load_processor_config(path: str | Path) -> ProcessorConfig:
 
 def load_data_config(path: str | Path) -> DataConfig:
     return DataConfig.model_validate(_read_yaml(path))
+
+
+# --------------------------------------------------------------------------- model
+
+
+class ModelConfig(_Cfg):
+    hidden: int = 64
+    embedding_dim: int = 8
+    tcn_dilations: tuple[int, ...] = (1, 2, 4, 8, 16, 32, 64, 128)
+    tcn_kernel: int = 3
+    decoder_hidden: int = 128
+    dropout: float = 0.1
+    time_frequencies: int = 8
+    lambda_count: float = 1.0
+    lambda_date: float = 0.2
+    lambda_smooth: float = 0.01
+    date_huber_days: float = 7.0
+    soft_rule_temperature: float = 0.02
+    soft_ratio_scale: float = 0.3
+    soft_juice_scale: float = 0.01
+    soft_brix_scale: float = 0.2
+    batch_size: int = 64
+    learning_rate: float = 0.002
+    weight_decay: float = 0.0001
+    max_epochs: int = 40
+    eval_every: int = 2
+    patience: int = 4
+    grad_clip: float = 1.0
+    seed: int = 0
+    device: Literal["cpu", "mps", "cuda"] = "cpu"
+
+
+def load_model_config(path: str | Path, overrides: dict[str, Any] | None = None) -> ModelConfig:
+    return ModelConfig.model_validate(deep_merge(_read_yaml(path), overrides or {}))

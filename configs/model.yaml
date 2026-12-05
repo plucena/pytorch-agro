@@ -1,0 +1,29 @@
+# MaturationNet (ARCH.md §5.1-5.2)
+hidden: 64
+embedding_dim: 8
+tcn_dilations: [1, 2, 4, 8, 16, 32, 64, 128]   # kernel 3: receptive field 511 days
+tcn_kernel: 3
+decoder_hidden: 128
+dropout: 0.1
+time_frequencies: 8
+
+# loss weights
+lambda_count: 1.0
+lambda_date: 0.2
+lambda_smooth: 0.01
+date_huber_days: 7.0
+soft_rule_temperature: 0.02     # softmax temperature on log J + log feasibility
+soft_ratio_scale: 0.3
+soft_juice_scale: 0.01
+soft_brix_scale: 0.2
+
+# training
+batch_size: 64
+learning_rate: 0.002
+weight_decay: 0.0001
+max_epochs: 40
+eval_every: 2
+patience: 4                     # evaluations without val-regret improvement
+grad_clip: 1.0
+seed: 0
+device: cpu                     # cpu | mps

@@ -13,6 +13,8 @@ from pytorch_agro.stress import ranking_stability, run_stress, write_stress_repo
 
 from .conftest import SPAN
 
+pytestmark = pytest.mark.slow
+
 METHODS = {"b0_calendar": CalendarBaseline, "b1_gdd": GddBaseline}
 
 
