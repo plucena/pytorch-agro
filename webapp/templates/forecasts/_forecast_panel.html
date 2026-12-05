@@ -16,6 +16,29 @@
     <dt>At harvest</dt><dd>ratio {{ pick.ratio|floatformat:1 }} · Brix {{ pick.brix|floatformat:1 }} · juice {{ pick.juice|floatformat:3 }} · {{ pick.weight|floatformat:0 }} g · {% widthratio pick.retention 1 100 %}% of fruit still on the tree</dd>
     <dt>Inputs used</dt><dd>{{ n_known }} of {{ n_samples }} samples{% if last_known %} (latest sampled {{ last_known|date:"Y-m-d" }}){% endif %}; weather observed up to {{ f.issue_date|date:"Y-m-d" }}, then the farm's climatology</dd>
     <dt>Decision rule</dt><dd>fixed safety margin: ratio limit {{ f.processor.ratio_min }} + {{ f.margin }}; candidate days from {{ f.window_start }} (booking lead {{ f.processor.booking_lead_days }} days)</dd>
+    {% if changed %}<dt>Custom limits</dt><dd><span class="badge custom">{{ changed|join:", " }}</span>
+      <span class="muted">The +{{ f.margin }} safety margin was tuned on val for the default limits.</span></dd>{% endif %}
   </dl>
 </div>
+{% if truth %}
+<div class="truth-card">
+  <div class="truth-head"><strong>What actually happened</strong> <span class="badge synthetic">synthetic data only: the simulator's truth</span></div>
+  {% if truth.status == "feasible" %}
+  <div class="truth-grid">
+    <div><span class="label">True best day</span><strong>{{ oracle_date|date:"D j M Y" }}</strong>
+      <span class="muted">day {{ truth.t_star_day }} · {{ truth.j_star|floatformat:0 }} kg/ha of juice</span></div>
+    <div><span class="label">Harvesting on the recommended day</span>
+      <strong>{% widthratio truth.pick_value 1000 1 %} t/ha</strong>
+      <span class="muted">{% if truth.violates %}<span class="bad">breaks a quality limit: the load would be rejected</span>
+        {% else %}meets every quality limit{% endif %}</span></div>
+    <div><span class="label">Regret</span><strong class="{% if truth.regret > 0.1 %}bad{% elif truth.regret > 0.02 %}meh{% else %}good{% endif %}">{% widthratio truth.regret 1 100 %}%</strong>
+      <span class="muted">of the best day's juice lost · {{ truth.abs_day_error|floatformat:0 }} days from the best day</span></div>
+  </div>
+  {% else %}
+  <p>No day from the forecast date on truly meets the quality limits{% if f.status == "no_feasible_date" %}, and the model
+    <span class="good">correctly flagged</span> it{% else %}, but the model <span class="bad">recommended a date anyway</span>{% endif %}.
+    Regret isn't defined for such issue dates.</p>
+  {% endif %}
+</div>
+{% endif %}
 <div class="chart">{{ chart|safe }}</div>

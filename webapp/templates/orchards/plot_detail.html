@@ -45,7 +45,7 @@
 
 <article class="card wide forecast-card">
   <h2>Forecast with <code>hybrid_v1</code></h2>
-  <form class="forecast-controls" hx-get="{% url 'forecast_panel' ps.ps_id %}" hx-target="#forecast"
+  <form id="forecast-controls" class="forecast-controls" hx-get="{% url 'forecast_panel' ps.ps_id %}" hx-target="#forecast"
         hx-trigger="change, input delay:400ms from:#tau-slider" hx-indicator="#forecast">
     <label for="tau-slider">Forecast date: day <output id="tau-out">{{ first_tau }}</output> since bloom</label>
     <input id="tau-slider" type="range" name="tau" min="{{ tau_min }}" max="{{ tau_max }}" step="1" value="{{ first_tau }}"
@@ -54,12 +54,43 @@
     <div class="chips">
       <span class="muted">Scheduled:</span>
       {% for d in issue_dates %}
-        <button type="button" class="chip" hx-get="{% url 'forecast_panel' ps.ps_id %}?tau={{ d.tau_day }}" hx-target="#forecast"
-                onclick="document.getElementById('tau-slider').value={{ d.tau_day }};document.getElementById('tau-out').value={{ d.tau_day }}"
-                title="{{ d.issue_date|date:'Y-m-d' }}">{{ d.issue_date|date:"j M" }}</button>
+        <button type="button" class="chip" title="{{ d.issue_date|date:'Y-m-d' }}"
+                onclick="setForecastDay({{ d.tau_day }})">{{ d.issue_date|date:"j M" }}</button>
       {% endfor %}
     </div>
+    <div class="options-row">
+      <label class="toggle"><input type="hidden" name="truth" value="0"><input type="checkbox" name="truth" value="1" checked>
+        Show the truth <span class="muted">(true curves, best day and regret; synthetic data only)</span></label>
+    </div>
+    <details class="limits">
+      <summary>Processor limits <span class="muted">(change them to see how the decision moves; the model isn't re-run)</span></summary>
+      <div class="limits-grid">
+        <label>Ratio minimum <input type="number" name="ratio_min" step="0.5" min="1" value="{{ limits.ratio_min }}"></label>
+        <label>Ratio maximum <input type="number" name="ratio_max" step="0.5" min="1" value="{{ limits.ratio_max }}"></label>
+        <label>Juice minimum <input type="number" name="juice_min" step="0.01" min="0" max="1" value="{{ limits.juice_min }}"></label>
+        <label>Brix minimum (°Bx) <input type="number" name="brix_min" step="0.5" min="0" value="{{ limits.brix_min }}"></label>
+        <label>Booking lead (days) <input type="number" name="booking_lead_days" step="1" min="0" max="60" value="{{ limits.booking_lead_days }}"></label>
+        <label>Credit for a rejected load <input type="number" name="infeasible_value" step="0.1" min="0" max="1" value="{{ limits.infeasible_value }}"></label>
+        <label>Objective <select name="objective">
+          <option value="juice" {% if limits.objective == "juice" %}selected{% endif %}>juice (kg/ha)</option>
+          <option value="solids" {% if limits.objective == "solids" %}selected{% endif %}>soluble solids (kg/ha)</option></select></label>
+        <button type="button" class="chip" onclick="resetLimits()">reset to defaults</button>
+      </div>
+    </details>
   </form>
+  <script>
+    function setForecastDay(day) {
+      document.getElementById('tau-slider').value = day;
+      document.getElementById('tau-out').value = day;
+      htmx.trigger('#forecast-controls', 'change');
+    }
+    function resetLimits() {
+      const form = document.getElementById('forecast-controls');
+      const tau = document.getElementById('tau-slider').value;
+      form.reset();  // back to the values rendered with the page (the processor defaults)
+      setForecastDay(tau);
+    }
+  </script>
   <div id="forecast" hx-get="{% url 'forecast_panel' ps.ps_id %}?tau={{ first_tau }}" hx-trigger="load">
     <p class="muted loading">Loading the model and making the forecast… (the first one after the server starts takes about 20 s)</p>
   </div>

@@ -73,3 +73,19 @@ a { color: var(--orange-dark); }
 .error-box { background: #fdecec; border-color: #f4b9b9; }
 .loading { padding: 2rem 0; text-align: center; }
 .th-sub { font-weight: 400; font-size: .78em; color: var(--muted); }
+
+/* W4: truth overlay and processor limits */
+.options-row { display: flex; gap: 1rem; align-items: center; }
+.toggle { display: inline-flex; gap: .4rem; align-items: center; cursor: pointer; }
+.limits summary { cursor: pointer; font-weight: 600; }
+.limits-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: .6rem 1rem; margin-top: .6rem; align-items: end; }
+.limits-grid label { display: grid; gap: .2rem; font-size: .85rem; color: var(--muted); }
+.limits-grid input, .limits-grid select { padding: .35rem .5rem; border: 1px solid var(--line); border-radius: 8px; font: inherit; color: var(--ink); }
+.badge.custom { background: #fff3e3; color: var(--orange-dark); }
+.truth-card { border: 1px dashed #1b7f4c; background: #f3faf6; border-radius: 12px; padding: .8rem 1rem; margin: .4rem 0 .8rem; }
+.truth-head { display: flex; gap: .6rem; align-items: center; margin-bottom: .5rem; }
+.truth-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: .8rem; }
+.truth-grid > div { display: grid; gap: .1rem; }
+.truth-grid .label { font-size: .8rem; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
+.truth-grid strong { font-size: 1.25rem; }
+.good { color: #1b7f4c; } .meh { color: var(--orange-dark); } .bad { color: var(--error); }

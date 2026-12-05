@@ -129,8 +129,14 @@ def weather_charts(weather: pd.DataFrame) -> str:
     return _html(fig, "weather-charts")
 
 
-def forecast_charts(f, samples: pd.DataFrame) -> str:
+TRUTH = "#1b7f4c"
+
+
+def forecast_charts(f, samples: pd.DataFrame, truth=None) -> str:
     """Forecast panel: J(d) on top, then the predicted curves with the plot's samples.
+
+    truth (optional, synthetic data only): services.model_service.Truth, drawn as dashed green lines with
+    the oracle's best day.
 
     f: services.model_service.Forecast. samples: day, sample_date, available_from, brix, acid, juice_frac,
     weight_g. Samples whose lab result was available by the issue date are drawn filled; later ones hollow.
@@ -162,6 +168,16 @@ def forecast_charts(f, samples: pd.DataFrame) -> str:
                                  hovertemplate="day %{x} · %{customdata}<br>%{y:,.0f} kg/ha<extra>" + name + "</extra>"),
                       row=1, col=1)  # fmt: skip
     fig.add_vrect(x0=days[0], x1=f.window_start, fillcolor="#8a94a3", opacity=0.08, line_width=0, row=1, col=1)
+    if truth is not None:
+        fig.add_trace(go.Scatter(x=truth.days, y=truth.juice_kg_ha, name="true (simulator)", legendgroup="truth",
+                                 line=dict(color=TRUTH, width=1.8, dash="dash"), customdata=dates,
+                                 hovertemplate="day %{x} · %{customdata}<br>true %{y:,.0f} kg/ha<extra></extra>"),
+                      row=1, col=1)  # fmt: skip
+        if truth.status == "feasible":
+            fig.add_trace(go.Scatter(x=[truth.t_star_day], y=[truth.j_star], mode="markers", name="true best day",
+                                     marker=dict(size=12, color=TRUTH, symbol="diamond", line=dict(width=1, color="white")),
+                                     hovertemplate=f"true best day: {truth.t_star_day}<br>%{{y:,.0f}} kg/ha<extra></extra>"),
+                          row=1, col=1)  # fmt: skip
     fig.add_trace(go.Scatter(x=[f.day], y=[f.value], mode="markers+text", name="recommended",
                              marker=dict(size=14, color=ORANGE, symbol="star", line=dict(width=1, color="white")),
                              text=[f"harvest {f.recommended_date:%Y-%m-%d}"], textposition="top center",
@@ -181,6 +197,12 @@ def forecast_charts(f, samples: pd.DataFrame) -> str:
                                  showlegend=(r, c) == (2, 1), legendgroup="forecast", customdata=dates,
                                  hovertemplate="day %{x} · %{customdata}<br>forecast %{y:.3f}<extra></extra>"),
                       row=r, col=c)  # fmt: skip
+        if truth is not None:
+            ty = truth.ratio if key == "ratio" else truth.curves[key]
+            fig.add_trace(go.Scatter(x=truth.days, y=ty, mode="lines", line=dict(color=TRUTH, width=1.6, dash="dash"),
+                                     name="true (simulator)", showlegend=False, legendgroup="truth", customdata=dates,
+                                     hovertemplate="day %{x} · %{customdata}<br>true %{y:.3f}<extra></extra>"),
+                          row=r, col=c)  # fmt: skip
         col = "ratio" if key == "ratio" else sample_col
         if col and len(s):
             for mask, label, marker in (
@@ -205,6 +227,8 @@ def forecast_charts(f, samples: pd.DataFrame) -> str:
     for r, c in [(1, 1), (2, 1), (2, 2), (2, 3), (3, 1), (3, 2), (3, 3)]:
         fig.add_vline(x=f.tau_day, line=dict(color="#1f2933", dash="dash", width=1), row=r, col=c)
         fig.add_vline(x=f.day, line=dict(color=ORANGE, dash="dot", width=1.5), row=r, col=c)
+        if truth is not None and truth.status == "feasible":
+            fig.add_vline(x=truth.t_star_day, line=dict(color=TRUTH, dash="dot", width=1.2), row=r, col=c)
     fig.add_annotation(x=f.tau_day, y=1, yref="y domain", xref="x", text="forecast date", showarrow=False,
                        xanchor="right", yanchor="top", font=dict(size=10, color="#1f2933"), row=1, col=1)  # fmt: skip
     for c in (1, 2, 3):
