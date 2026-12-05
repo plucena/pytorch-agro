@@ -144,6 +144,29 @@ def _backtest_ev(args: argparse.Namespace, tables, method, processor) -> int:
     return 0
 
 
+def _sensitivity(args: argparse.Namespace) -> int:
+    import json
+
+    from pytorch_agro.data.dataset import SyntheticTables
+    from pytorch_agro.sensitivity import run_retention_sensitivity, write_sensitivity_report
+
+    processor = load_processor_config(args.processor)
+    tables = SyntheticTables(Path(args.data), load_data_config(args.data_config), processor)
+    factors = [float(x) for x in args.factors.split(",")]
+    summary, per_issue = run_retention_sensitivity(tables, processor, factors)
+    reference = None
+    if args.reference_report:
+        meta = json.loads(Path(args.reference_report).read_text(encoding="utf-8"))
+        reference = {"regret": meta["overall"]["regret_mean"], "margin": meta.get("safety_margin"),
+                     "rmse_retention": meta["overall"]["rmse_retention"]}  # fmt: skip
+    out = Path(args.out) / "/".join(Path(args.data).parts[-2:])
+    report = write_sensitivity_report(out, summary, reference, str(args.data))
+    per_issue.to_parquet(out / "per_issue_days.parquet", index=False)
+    print(summary.to_string(index=False, float_format=lambda v: f"{v:.3f}"))
+    print(f"wrote {report}")
+    return 0
+
+
 def _stress(args: argparse.Namespace) -> int:
     from pytorch_agro.stress import run_stress, write_stress_report
 
@@ -260,6 +283,15 @@ def build_parser() -> argparse.ArgumentParser:
     b.add_argument("--processor", default="configs/processor.yaml")
     b.add_argument("--data-config", default="configs/data.yaml")
     b.set_defaults(func=_backtest)
+
+    se = sub.add_parser("sensitivity", help="B3 fruit-drop prior sensitivity on data without fruit counts")
+    se.add_argument("--data", required=True, help="e.g. data/synthetic/v0.2/no_retention")
+    se.add_argument("--factors", default="0.5,0.75,1,1.5,2")
+    se.add_argument("--reference-report", default=None, help="summary.json of B3 with fruit counts, for comparison")
+    se.add_argument("--out", default="runs/sensitivity")
+    se.add_argument("--processor", default="configs/processor.yaml")
+    se.add_argument("--data-config", default="configs/data.yaml")
+    se.set_defaults(func=_sensitivity)
 
     st = sub.add_parser("stress", help="fit methods on the reference simulator and score them on every variant")
     st.add_argument("--data-root", required=True, help="folder holding prepared variants, e.g. data/synthetic/v0.2")

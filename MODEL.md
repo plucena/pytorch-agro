@@ -51,9 +51,9 @@ Margins and spreads are always tuned on val.
 
 
 
-#### How the baselines were defined
+### How the baselines were defined
 
-The four baselines come from the architecture plan (`plans/ARCH.md` §5.4). They form a **ladder**: each step uses more of the information available at the forecast date than the one before, so the table shows where a forecast's value comes from.
+They form a **ladder**: each step uses more of the information available at the forecast date than the one before, so the table shows where a forecast's value comes from.
 
 | Step | Information added |
 |---|---|
@@ -104,7 +104,7 @@ B3 was added after a review of the plan. The review pointed out that the neural 
 **B3 — Curve baseline** (`b3_curves`, `models/curve_baseline.py`)
 - **What it models:** the fruit's maturation, like an agronomist would, instead of guessing a date.
 - **Fitting:**
-  - one set of smooth curves per variety against accumulated heat: weight, juice, Brix, acidity and fruit retention (see "B3: curve baseline" above),
+  - one set of smooth curves per variety against accumulated heat: weight, juice, Brix, acidity and fruit retention (see "B3: curve baseline" below),
   - six per-plot adjustments: size, maturation speed, juice level, Brix level, acidity level and fruit-drop rate,
   - priors for those adjustments predicted from the plot's features (greening, leaf N, crop load, age, irrigation…).
 - **Prediction:** at the forecast date, it sets the six adjustments from the plot's lab samples so far, pulled toward the priors, and extends the curves with typical weather. The shared harvest rule then picks the day with the most juice that meets the quality limits.
@@ -397,19 +397,44 @@ Each method is fitted on the reference simulator and scored unchanged on the var
 
 B3's errors near the ratio crossing are **biased**. A margin fixes that, and wider samples don't.
 
+### Fruit-drop sensitivity (milestone 7c)
+
+**Question:** what if the farm doesn't count fruit on marked trees? Then B3 can't fit fruit drop from data, and its variety retention curves fall back to a default hazard prior: a base rate plus a post-maturity rate. The analysis multiplies that prior's drop rates by 0.5–2 to see how much a wrong prior costs.
+
+**Setup:**
+- **Data:** `no_retention`, the same farms, plots and truth as the reference, but without fruit counts (`observe_retention: false`).
+- **Model:** B3 fitted on it.
+- **Margin:** each factor is scored with the margin tuned at factor 1 ("fixed") and with a margin re-tuned for that factor.
+- **Run:** `agro sensitivity`, results in `runs/sensitivity/v0.2/no_retention/`.
+
+| Drop prior × | Regret, fixed margin | Regret, re-tuned margin | Mean shift in recommended day | Recommendations moved > 7 days | Retention RMSE |
+|---|---|---|---|---|---|
+| 0.5 | 8.6% | 8.6% | +4.6 days | 23% | 0.243 |
+| 0.75 | 8.5% | 8.5% | +1.4 | 8% | 0.170 |
+| **1** | **8.5%** | 8.5% (margin +0.75) | 0 | 0% | 0.106 |
+| 1.5 | 8.6% | 8.6% | −1.4 | 11% | 0.081 |
+| 2 | 9.1% | 8.9% (margin +1.0) | −2.1 | 13% | 0.121 |
+| *B3 **with** fruit counts* | *8.6%* (margin +1.0) | | | | *0.028* |
+
+**Findings:**
+- **Fruit counts barely change the decision in this simulator.** Without them, B3's retention curve is about 4× less accurate, but regret is the same (8.5% against 8.6%). The harvest day is mostly set by when the sugar-to-acid ratio passes 10. After that, J falls through juice decline as well as fruit drop, and the safety margin keeps picks close to the crossing, so the drop rate rarely moves the best day.
+- **A wrong prior costs little.** Halving or doubling the drop rate shifts the mean recommendation by −2 to +5 days and costs at most 0.6 points of regret. Re-tuning the margin recovers part of that at ×2.
+- **The prior is slightly too slow on average.** Retention error is lowest at ×1.5, because the simulator raises drop with greening (×(1 + 3·HLB)) and this prior doesn't.
+- **Optimistic caveat:** the default prior uses the same base and post-maturity rates as the simulator, so factor 1 is close to the truth. On real orchards with heavy greening, drop may matter more. The pilot should still collect fruit counts where it can.
+
 ---
 
 ## Known limitations
 
 - **The stand-alone MaturationNet doesn't beat B3.** B3's curve forms are close to the simulator's, and the network would have to learn them from about 5,000 noisy seasons. The hybrid gets around this by keeping B3's shapes.
-- **The hybrid's gain is modest** (7.5% against 8.2–8.6% on the reference) and comes from one training seed. It is measured on val, which also chose its stopping epoch, so the test split is needed for an unbiased figure.
+- **The hybrid's gain is modest** (7.5% against 8.2–8.6% on the reference) and comes from one training seed; 4 more seeds are training to measure the spread. It is measured on val, which also chose its stopping epoch, so the test split is needed for an unbiased figure.
 - **Date intervals aren't calibrated** at the regret-optimal setting (50% coverage for a nominal 80% P10–P90 interval).
 - **Simulator dependence:** every number above comes from the simulator. B3's advantage partly reflects how closely its forms match the simulator, and that may not hold on real orchards.
-- **The fruit-drop sensitivity analysis** (training without fruit counts) hasn't been run yet.
+- **Fruit drop matters little for the decision in this simulator** (see the sensitivity analysis). That conclusion depends on the ratio limit dominating the timing, and it may not carry over to orchards with heavy greening.
 
 ## Next steps
 
-1. **Firm up the hybrid:** 4 more seeds to measure the spread, and the retention sensitivity analysis.
+1. **Firm up the hybrid:** finish the 4 extra seeds (training) and report the spread.
 2. **Hybrid with the expected-value rule:** analog weather years × hybrid seeds, or B3's posterior draws on θ.
 3. **Separate interval calibration** (target 80% coverage) from the decision setting.
 4. **Final test report:** scored once (`--final`) per cohort and variant, plus test-ood.
@@ -438,6 +463,12 @@ B3's errors near the ratio crossing are **biased**. A margin fixes that, and wid
 .venv/bin/agro backtest --data data/synthetic/v0.2/reference --method hybrid_net:runs/train/hybrid_v1/model.pt \
     --split val --tune-margin
 
+# fruit-drop sensitivity without fruit counts (~3 min)
+.venv/bin/agro synth --variant no_retention
+.venv/bin/agro prepare --data data/synthetic/v0.2/no_retention
+.venv/bin/agro sensitivity --data data/synthetic/v0.2/no_retention \
+    --reference-report runs/backtest/v0.2/reference/val/b3_curves_tuned/summary.json
+
 # robustness across simulator variants (~13 min for the baselines)
 .venv/bin/agro stress --data-root data/synthetic/v0.2
 .venv/bin/agro stress --data-root data/synthetic/v0.2 --methods b3_curves,hybrid_net:runs/train/hybrid_v1/model.pt \
@@ -459,6 +490,7 @@ B3's errors near the ratio crossing are **biased**. A margin fixes that, and wid
 | `src/pytorch_agro/uncertainty.py` | curve samplers, expected-value rule, spread and margin tuning |
 | `src/pytorch_agro/evaluate.py` | backtest scoring, safety-margin tuning, reports |
 | `src/pytorch_agro/stress.py` | fit on reference, score on every variant |
+| `src/pytorch_agro/sensitivity.py` | B3 fruit-drop prior sensitivity on data without fruit counts |
 | `configs/model.yaml` | MaturationNet hyperparameters |
 | `configs/processor.yaml` | objective, quality limits, booking lead |
-| `tests/test_maturation_net.py`, `tests/test_hybrid.py`, `tests/test_uncertainty.py`, `tests/test_baselines.py` | model tests |
+| `tests/test_maturation_net.py`, `tests/test_hybrid.py`, `tests/test_uncertainty.py`, `tests/test_baselines.py`, `tests/test_sensitivity.py` | model tests |

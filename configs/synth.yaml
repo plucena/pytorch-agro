@@ -171,3 +171,5 @@ variants:
     maturation: {weight_loss_max: 0.10, weight_loss_onset_frac: 1.0, weight_loss_ramp_frac: 0.3}
   harvest_censored:
     observation: {harvest_censored: true}
+  no_retention:                 # no fruit counts: fruit drop known only from a prior (ARCH §6 sensitivity)
+    observe_retention: false

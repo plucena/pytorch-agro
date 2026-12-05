@@ -24,8 +24,12 @@ class Normalizer:
 
     @staticmethod
     def _stats(x: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-        mean = np.nanmean(x, axis=0)
-        std = np.nanstd(x, axis=0)
+        # Columns that are entirely missing (e.g. fruit counts when retention isn't observed) get mean 0, std 1.
+        x = np.asarray(x, dtype=float)
+        seen = (~np.isnan(x)).any(axis=0)
+        filled = np.where(seen, x, 0.0)  # unseen columns become 0, so nanmean/nanstd never see an empty column
+        mean = np.where(seen, np.nanmean(filled, axis=0), 0.0)
+        std = np.where(seen, np.nanstd(filled, axis=0), 1.0)
         return mean.astype(np.float32), np.where(std > 1e-6, std, 1.0).astype(np.float32)
 
     @staticmethod
