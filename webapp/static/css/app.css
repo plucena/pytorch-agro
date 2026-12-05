@@ -30,3 +30,28 @@ main { max-width: 1100px; margin: 0 auto; padding: 2rem; }
 .muted { color: var(--muted); font-size: .9em; }
 .error { color: var(--error); }
 footer { text-align: center; color: var(--muted); font-size: .85rem; padding: 2rem; }
+
+/* W2: lists and detail pages */
+.filters { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; margin: 1rem 0; }
+.filters input, .filters select { padding: .45rem .6rem; border: 1px solid var(--line); border-radius: 8px; background: var(--card); font: inherit; }
+.filters input[type=search] { min-width: 14rem; }
+.filters .reset { color: var(--muted); margin-left: .3rem; }
+.results-head { margin: .5rem 0; color: var(--muted); }
+.map-card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: .5rem; margin-bottom: 1rem; }
+table.data { width: 100%; border-collapse: collapse; background: var(--card); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; font-size: .92rem; }
+table.data th { text-align: left; background: #f1ede6; font-weight: 600; padding: .5rem .6rem; }
+table.data td { padding: .45rem .6rem; border-top: 1px solid var(--line); }
+table.data tr:hover td { background: #fbf8f3; }
+table.data.compact { font-size: .85rem; }
+.num { text-align: right; font-variant-numeric: tabular-nums; }
+a { color: var(--orange-dark); }
+.pager { display: flex; gap: 1rem; justify-content: center; align-items: center; margin: 1rem 0; color: var(--muted); }
+.hlb { padding: .05rem .45rem; border-radius: 999px; font-size: .85em; }
+.hlb-5 { background: #e6f4ea; } .hlb-5-15 { background: #fff4d6; } .hlb-15-30 { background: #ffe3cc; } .hlb-30 { background: #fbd5d5; }
+.crumbs { color: var(--muted); margin: 0 0 .5rem; }
+.grid.three { grid-template-columns: repeat(auto-fit, minmax(330px, 1fr)); }
+.card.wide { margin-top: 1.2rem; }
+.kv { grid-template-columns: 9rem 1fr; }
+.totals { display: flex; gap: 2rem; flex-wrap: wrap; color: var(--muted); padding: .2rem .4rem .6rem; }
+.totals strong { color: var(--ink); font-size: 1.1rem; }
+.htmx-request { opacity: .5; transition: opacity .2s; }

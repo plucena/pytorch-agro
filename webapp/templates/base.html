@@ -5,6 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{% block title %}Harvest forecasts{% endblock %} · pytorch-agro</title>
   <link rel="stylesheet" href="{% static 'css/app.css' %}">
+  <script src="{% static 'js/htmx.min.js' %}" defer></script>
+  <script src="{% url 'plotly_js' %}"></script>
   {% block head %}{% endblock %}
 </head>
 <body>
@@ -12,7 +14,7 @@
     <a class="brand" href="{% url 'home' %}">🍊 Harvest forecasts</a>
     <nav>
       <a href="{% url 'home' %}" class="{% if request.resolver_match.url_name == 'home' %}active{% endif %}">Overview</a>
-      <span class="soon" title="Milestone W2">Plot-seasons</span>
+      <a href="{% url 'plot_list' %}" class="{% if request.resolver_match.url_name == 'plot_list' or request.resolver_match.url_name == 'plot_detail' %}active{% endif %}">Plot-seasons</a>
       <span class="soon" title="Milestone W6">Batch runs</span>
     </nav>
     <span class="badge synthetic">synthetic data</span>

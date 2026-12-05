@@ -1,0 +1,36 @@
+<div class="results-head">
+  <strong>{{ total }}</strong> plot-season{{ total|pluralize }}{% if active %} match the filters{% endif %}
+</div>
+<div class="map-card">{{ farm_map|safe }}</div>
+<table class="data">
+  <thead><tr>
+    <th>Plot-season</th><th>Split</th><th>Cohort</th><th>Region</th><th>Variety</th><th>Rootstock</th>
+    <th>Crop year</th><th>Bloom</th><th class="num">Age</th><th class="num">HLB</th><th class="num">Samples</th>
+  </tr></thead>
+  <tbody>
+  {% for ps in page %}
+    <tr>
+      <td><a href="{% url 'plot_detail' ps.ps_id %}">{{ ps.ps_id }}</a></td>
+      <td>{{ ps.get_split_display }}</td>
+      <td>{{ ps.farm.cohort }}</td>
+      <td>{{ ps.farm.region }}</td>
+      <td>{{ ps.variety }}</td>
+      <td>{{ ps.rootstock }}</td>
+      <td>{{ ps.crop_year }}</td>
+      <td>{{ ps.bloom_date|date:"Y-m-d" }}</td>
+      <td class="num">{{ ps.tree_age }}</td>
+      <td class="num"><span class="hlb hlb-{{ ps.hlb_bucket|slugify }}">{% widthratio ps.hlb_incidence 1 100 %}%</span></td>
+      <td class="num">{{ ps.n_samples }}</td>
+    </tr>
+  {% empty %}
+    <tr><td colspan="11" class="muted">No plot-season matches these filters.</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% if page.paginator.num_pages > 1 %}
+<nav class="pager">
+  {% if page.has_previous %}<a hx-get="?{{ query }}{% if query %}&{% endif %}page={{ page.previous_page_number }}" hx-target="#results" hx-push-url="true" href="?{{ query }}{% if query %}&{% endif %}page={{ page.previous_page_number }}">← previous</a>{% endif %}
+  <span>page {{ page.number }} of {{ page.paginator.num_pages }}</span>
+  {% if page.has_next %}<a hx-get="?{{ query }}{% if query %}&{% endif %}page={{ page.next_page_number }}" hx-target="#results" hx-push-url="true" href="?{{ query }}{% if query %}&{% endif %}page={{ page.next_page_number }}">next →</a>{% endif %}
+</nav>
+{% endif %}

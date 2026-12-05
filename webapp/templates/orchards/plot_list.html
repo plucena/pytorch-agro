@@ -1,0 +1,34 @@
+{% extends "base.html" %}
+{% block title %}Plot-seasons{% endblock %}
+{% block content %}
+<section class="hero">
+  <h1>Plot-seasons</h1>
+  <p>The test data: crop years 2022–2024 on every farm cohort, plus the out-of-region test (Triângulo Mineiro).
+     Open a plot-season to see its samples and weather.</p>
+</section>
+
+{% if not imported %}
+<div class="notice">No data imported yet: run <code>python manage.py import_synthetic</code>.</div>
+{% else %}
+<form class="filters" hx-get="{% url 'plot_list' %}" hx-target="#results" hx-trigger="change, keyup changed delay:300ms from:input[name=q]"
+      hx-push-url="true" hx-indicator="#results">
+  <input type="search" name="q" value="{{ active.q|default:'' }}" placeholder="Search plot-season id…">
+  <select name="split"><option value="">Any split</option>
+    {% for value, label in options.splits %}<option value="{{ value }}" {% if active.split == value %}selected{% endif %}>{{ label }}</option>{% endfor %}</select>
+  <select name="cohort"><option value="">Any cohort</option>
+    {% for c in options.cohorts %}<option value="{{ c }}" {% if active.cohort == c %}selected{% endif %}>cohort {{ c }}</option>{% endfor %}</select>
+  <select name="region"><option value="">Any region</option>
+    {% for r in options.regions %}<option value="{{ r }}" {% if active.region == r %}selected{% endif %}>{{ r }}</option>{% endfor %}</select>
+  <select name="variety"><option value="">Any variety</option>
+    {% for v in options.varieties %}<option value="{{ v }}" {% if active.variety == v %}selected{% endif %}>{{ v }}</option>{% endfor %}</select>
+  <select name="crop_year"><option value="">Any crop year</option>
+    {% for y in options.crop_years %}<option value="{{ y }}" {% if active.crop_year == y|stringformat:"s" %}selected{% endif %}>{{ y }}</option>{% endfor %}</select>
+  <select name="hlb"><option value="">Any HLB</option>
+    {% for h in options.hlb_buckets %}<option value="{{ h }}" {% if active.hlb == h %}selected{% endif %}>HLB {{ h }}</option>{% endfor %}</select>
+  <select name="sort">
+    {% for s in options.sorts %}<option value="{{ s }}" {% if sort == s %}selected{% endif %}>sort: {{ s }}</option>{% endfor %}</select>
+  <a class="reset" href="{% url 'plot_list' %}">reset</a>
+</form>
+<div id="results">{% include "orchards/_plot_results.html" %}</div>
+{% endif %}
+{% endblock %}

@@ -48,6 +48,9 @@
         <dt>Test plot-seasons</dt><dd>{{ data.plot_seasons.test }} <span class="muted">(crop years {{ data.crop_years|first }}–{{ data.crop_years|last }})</span></dd>
         <dt>Out-of-region test</dt><dd>{{ data.plot_seasons.test_ood }} <span class="muted">(Triângulo Mineiro, never seen in training)</span></dd>
         <dt>Farms</dt><dd>{{ data.farms }}</dd>
+        <dt>In the app</dt>
+        <dd>{% if imported %}{{ imported }} plot-seasons imported · <a href="{% url 'plot_list' %}">browse them</a>
+            {% else %}not imported yet: run <code>python manage.py import_synthetic</code>{% endif %}</dd>
       </dl>
     {% else %}
       <p class="error">{{ data.error }}</p>

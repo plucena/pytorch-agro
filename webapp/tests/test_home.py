@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pandas as pd
 from django.conf import settings
-from django.test import SimpleTestCase, override_settings
+from django.test import SimpleTestCase, TestCase, override_settings
 from django.urls import reverse
 
 from services.model_card import load_data_summary, load_model_card
@@ -17,7 +17,7 @@ from services.model_card import load_data_summary, load_model_card
 REPO_MODEL = settings.REPO_DIR / "models" / "hybrid_v1"
 
 
-class TempDirTestCase(SimpleTestCase):
+class TempDirTestCase(TestCase):  # the home page counts imported plot-seasons
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
 

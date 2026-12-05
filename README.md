@@ -62,12 +62,13 @@ This scores the method on every issue date of the split and writes `REPORT.md`, 
 
 ## Web app (local)
 
-A Django app for browsing the synthetic test data and running forecasts with `models/hybrid_v1`. The plan is in `plans/WEBAPP.md`; only the skeleton and the overview page exist so far.
+A Django app for browsing the synthetic test data and running forecasts with `models/hybrid_v1`. The plan is in `plans/WEBAPP.md`. So far it has the overview page and plot-season browsing (list with filters and a farm map; detail with sample and weather charts). Forecasts come next.
 
 ```bash
 .venv/bin/pip install -e ".[dev,web]"
 cd webapp
 ../.venv/bin/python manage.py migrate
+../.venv/bin/python manage.py import_synthetic   # test splits of data/synthetic/v0.2/reference (~15 s)
 ../.venv/bin/python manage.py runserver      # http://127.0.0.1:8000
 ../.venv/bin/python manage.py test
 ```

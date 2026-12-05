@@ -1,0 +1,84 @@
+{% extends "base.html" %}
+{% block title %}{{ ps.ps_id }}{% endblock %}
+{% block content %}
+<p class="crumbs"><a href="{% url 'plot_list' %}">Plot-seasons</a> / {{ ps.ps_id }}</p>
+<section class="hero">
+  <h1>{{ ps.variety }} on {{ ps.rootstock }} · {{ ps.crop_year }}</h1>
+  <p><code>{{ ps.ps_id }}</code> · farm <code>{{ farm.farm_id }}</code> in {{ farm.region }} ·
+     {{ ps.get_split_display }} · cohort {{ farm.cohort }}</p>
+</section>
+
+<div class="grid three">
+  <article class="card">
+    <h2>Season</h2>
+    <dl class="kv">
+      <dt>Bloom</dt><dd>{{ ps.bloom_date|date:"Y-m-d" }} <span class="muted">(confirmed {{ ps.bloom_available_from|date:"Y-m-d" }})</span></dd>
+      <dt>Season window</dt><dd>to {{ season_end|date:"Y-m-d" }} (480 days)</dd>
+      <dt>Crop load</dt><dd>{{ ps.crop_load_fruits_per_tree|floatformat:0 }} fruits/tree <span class="muted">(known {{ ps.crop_load_available_from|date:"Y-m-d" }})</span></dd>
+      <dt>Leaf N</dt><dd>{{ ps.leaf_n_g_kg|floatformat:1 }} g/kg <span class="muted">(known {{ ps.leaf_n_available_from|date:"Y-m-d" }})</span></dd>
+      <dt>HLB (greening)</dt><dd>{% widthratio ps.hlb_incidence 1 100 %}% of trees <span class="muted">(survey {{ ps.hlb_available_from|date:"Y-m-d" }})</span></dd>
+      <dt>CVC</dt><dd>{% widthratio ps.cvc_incidence 1 100 %}%</dd>
+      <dt>Samples</dt><dd>{{ n_samples }}</dd>
+    </dl>
+  </article>
+  <article class="card">
+    <h2>Plot</h2>
+    <dl class="kv">
+      <dt>Plot</dt><dd><code>{{ ps.plot_id }}</code></dd>
+      <dt>Planted</dt><dd>{{ ps.planting_year }} ({{ ps.tree_age }} years old)</dd>
+      <dt>Density</dt><dd>{{ ps.trees_per_ha|floatformat:0 }} trees/ha</dd>
+      <dt>Irrigated</dt><dd>{{ ps.irrigated|yesno:"yes,no" }}</dd>
+      <dt>Nitrogen</dt><dd>{{ ps.n_applied_kg_ha|floatformat:0 }} kg/ha in {{ ps.n_splits }} splits</dd>
+    </dl>
+  </article>
+  <article class="card">
+    <h2>Farm and soil</h2>
+    <dl class="kv">
+      <dt>Location</dt><dd>{{ farm.lat|floatformat:3 }}, {{ farm.lon|floatformat:3 }} · {{ farm.altitude_m|floatformat:0 }} m</dd>
+      <dt>Texture</dt><dd>sand {{ farm.sand_pct|floatformat:0 }}%, clay {{ farm.clay_pct|floatformat:0 }}%</dd>
+      <dt>pH (CaCl₂)</dt><dd>{{ farm.ph_cacl2|floatformat:2 }}</dd>
+      <dt>Organic matter</dt><dd>{{ farm.organic_matter_g_dm3|floatformat:1 }} g/dm³</dd>
+      <dt>Soil N, P, K</dt><dd>{{ farm.soil_n_mg_kg|floatformat:1 }} mg/kg · {{ farm.p_mg_dm3|floatformat:1 }} mg/dm³ · {{ farm.k_mmolc_dm3|floatformat:2 }} mmolc/dm³</dd>
+    </dl>
+  </article>
+</div>
+
+<article class="card wide">
+  {% if sample_charts %}{{ sample_charts|safe }}{% else %}<p class="muted">No samples for this plot-season.</p>{% endif %}
+</article>
+
+<article class="card wide">
+  <div class="totals">
+    <span><strong>{{ totals.gdd|floatformat:0 }}</strong> GDD over the season</span>
+    <span><strong>{{ totals.rain|floatformat:0 }}</strong> mm rain</span>
+    <span><strong>{{ totals.mean_temp|floatformat:1 }}</strong> °C mean</span>
+    <span><strong>{{ totals.hot_days }}</strong> days above 35 °C</span>
+  </div>
+  {{ weather_charts|safe }}
+</article>
+
+<div class="grid">
+  <article class="card">
+    <h2>Forecast dates</h2>
+    <p class="muted">The dates on which a forecast can be made for this season (every 14 days). Forecasts arrive in milestone W3,
+      after the final test report.</p>
+    <table class="data compact">
+      <thead><tr><th>#</th><th>Date</th><th class="num">Days since bloom</th><th class="num">Samples known</th></tr></thead>
+      <tbody>{% for d in issue_dates %}
+        <tr><td>{{ d.issue_idx }}</td><td>{{ d.issue_date|date:"Y-m-d" }}</td><td class="num">{{ d.tau_day }}</td><td class="num">{{ d.samples_known }}</td></tr>
+      {% endfor %}</tbody>
+    </table>
+  </article>
+  <article class="card">
+    <h2>Samples</h2>
+    <table class="data compact">
+      <thead><tr><th>Date</th><th class="num">Day</th><th class="num">Brix</th><th class="num">Acid</th><th class="num">Juice</th><th class="num">Weight</th><th>Lab result</th></tr></thead>
+      <tbody>{% for s in samples %}
+        <tr><td>{{ s.sample_date|date:"Y-m-d" }}</td><td class="num">{{ s.day }}</td><td class="num">{{ s.brix|floatformat:2|default:"—" }}</td>
+            <td class="num">{{ s.acid|floatformat:3|default:"—" }}</td><td class="num">{{ s.juice_frac|floatformat:3|default:"—" }}</td>
+            <td class="num">{{ s.weight_g|floatformat:1|default:"—" }}</td><td class="muted">{{ s.available_from|date:"Y-m-d" }}</td></tr>
+      {% endfor %}</tbody>
+    </table>
+  </article>
+</div>
+{% endblock %}
