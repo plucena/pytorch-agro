@@ -35,9 +35,24 @@ ALLOWED_HOSTS = ["localhost", "127.0.0.1", "[::1]", "testserver"]
 INSTALLED_APPS = [
     "django.contrib.staticfiles",
     "django_htmx",
+    "django_q",
     "orchards",
     "forecasts",
 ]
+
+# --- background batch runs (W6): Django-Q2 with the database as broker (no Redis needed).
+# Start a worker with `python manage.py qcluster`. AGRO_Q_SYNC=1 runs tasks inline (tests, debugging).
+Q_CLUSTER = {
+    "name": "agroweb",
+    "orm": "default",
+    "workers": 1,
+    "timeout": 3 * 3600,
+    "retry": 3 * 3600 + 600,
+    "max_attempts": 1,
+    "queue_limit": 4,
+    "catch_up": False,
+    "sync": os.environ.get("AGRO_Q_SYNC") == "1",
+}
 
 MIDDLEWARE = [
     "django.middleware.security.SecurityMiddleware",

@@ -1,0 +1,48 @@
+{% extends "base.html" %}
+{% block title %}Batch runs{% endblock %}
+{% block content %}
+<section class="hero">
+  <h1>Batch runs</h1>
+  <p>Predict every forecast date of a test split with <code>hybrid_v1</code> and score it against the simulator's truth,
+     exactly like <code>agro backtest</code>. Runs go to a background worker: start it with
+     <code>python manage.py qcluster</code>.</p>
+</section>
+{% if error %}<div class="notice error-box">{{ error }}</div>{% endif %}
+<article class="card">
+  <h2>New run</h2>
+  <form method="post" class="run-form">{% csrf_token %}
+    <div class="limits-grid">
+      <label>Split <select name="split">{% for s in splits %}<option value="{{ s }}">{{ s }}</option>{% endfor %}</select></label>
+      <label>Cohort <select name="cohort"><option value="">every cohort</option>
+        {% for c in cohorts %}<option value="{{ c }}">cohort {{ c }}</option>{% endfor %}</select></label>
+      <label>Decision rule <select name="mode">{% for v, l in modes %}<option value="{{ v }}">{{ l }}</option>{% endfor %}</select></label>
+      <label>Ratio minimum <input type="number" name="ratio_min" step="0.5" value="{{ limits.ratio_min }}"></label>
+      <label>Ratio maximum <input type="number" name="ratio_max" step="0.5" value="{{ limits.ratio_max }}"></label>
+      <label>Juice minimum <input type="number" name="juice_min" step="0.01" value="{{ limits.juice_min }}"></label>
+      <label>Brix minimum (°Bx) <input type="number" name="brix_min" step="0.5" value="{{ limits.brix_min }}"></label>
+      <label>Booking lead (days) <input type="number" name="booking_lead_days" step="1" value="{{ limits.booking_lead_days }}"></label>
+      <label>Credit for a rejected load <input type="number" name="infeasible_value" step="0.1" value="{{ limits.infeasible_value }}"></label>
+      <label>Objective <select name="objective"><option value="juice">juice (kg/ha)</option><option value="solids">soluble solids (kg/ha)</option></select></label>
+    </div>
+    <p class="muted">The full test split is about 36,000 forecast dates: roughly 5 minutes with the fixed margin and about an hour with expected value.</p>
+    <button type="submit" class="primary">Start run</button>
+  </form>
+</article>
+
+<article class="card wide">
+  <h2>Runs</h2>
+  <table class="data">
+    <thead><tr><th>#</th><th>Created</th><th>Split</th><th>Cohort</th><th>Rule</th><th>Status</th>
+      <th class="num">Forecast dates</th><th class="num">Regret</th><th class="num">Violations</th><th></th></tr></thead>
+    <tbody>{% for r in runs %}
+      <tr><td><a href="{% url 'run_detail' r.pk %}">{{ r.pk }}</a></td><td>{{ r.created_at|date:"Y-m-d H:i" }}</td>
+        <td>{{ r.split }}</td><td>{{ r.cohort|default:"all" }}</td><td>{{ r.get_mode_display }}</td>
+        <td><span class="status status-{{ r.status }}">{{ r.status }}</span></td>
+        <td class="num">{{ r.n_issues|default:"—" }}</td>
+        <td class="num">{% if r.summary %}{% widthratio r.summary.regret_mean 1 100 %}%{% endif %}</td>
+        <td class="num">{% if r.summary %}{% widthratio r.summary.violation_rate 1 100 %}%{% endif %}</td>
+        <td>{% if r.status == "done" %}<a href="{% url 'run_csv' r.pk %}">CSV</a>{% endif %}</td></tr>
+    {% empty %}<tr><td colspan="10" class="muted">No runs yet.</td></tr>{% endfor %}</tbody>
+  </table>
+</article>
+{% endblock %}

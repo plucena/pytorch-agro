@@ -260,3 +260,24 @@ def forecast_charts(f, samples: pd.DataFrame, truth=None) -> str:
     fig.update_layout(**{**LAYOUT, "margin": dict(l=55, r=20, t=50, b=40)}, height=980,
                       legend=dict(orientation="h", y=-0.06, x=0))  # fmt: skip
     return _html(fig, "forecast-charts")
+
+
+def run_charts(breakdowns: dict) -> str:
+    """Batch-run regret by lead time, Huanglongbing (HLB) level and cohort."""
+    order = {"lead_bucket": ["asap", "<=30", "31-60", "61-120", ">120"], "hlb": ["<5%", "5-15%", "15-30%", ">=30%"]}
+    panels = [("lead_bucket", "lead_bucket", "Regret by days from forecast to best day"),
+              ("hlb", "hlb_bucket", "Regret by Huanglongbing (HLB) level"),
+              ("cohort", "cohort", "Regret by farm cohort")]  # fmt: skip
+    fig = make_subplots(rows=1, cols=3, subplot_titles=[p[2] for p in panels], horizontal_spacing=0.08)
+    for c, (name, key, _) in enumerate(panels, start=1):
+        rows = {r[key]: r for r in breakdowns.get(name, [])}
+        labels = [k for k in order.get(name, sorted(rows)) if k in rows]
+        values = [100 * (rows[k]["regret_mean"] or 0) for k in labels]
+        counts = [rows[k]["issues"] for k in labels]
+        fig.add_trace(go.Bar(x=labels, y=values, marker_color=ORANGE, customdata=counts, showlegend=False,
+                             text=[f"{v:.1f}%" for v in values], textposition="outside",
+                             hovertemplate="%{x}: %{y:.2f}% regret<br>%{customdata} issue dates<extra></extra>"),
+                      row=1, col=c)  # fmt: skip
+        fig.update_yaxes(title_text="regret (%)" if c == 1 else None, rangemode="tozero", row=1, col=c)
+    fig.update_layout(**{**LAYOUT, "margin": dict(l=50, r=20, t=60, b=50)}, height=380)
+    return _html(fig, "run-charts")

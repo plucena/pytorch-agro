@@ -97,3 +97,11 @@ a { color: var(--orange-dark); }
 .segmented input { accent-color: var(--orange); margin-right: .3rem; }
 .segmented label:has(input:checked) { background: #fff3e3; color: var(--orange-dark); }
 .note { font-size: .85rem; }
+
+/* W6: batch runs */
+button.primary, a.button { background: var(--orange); color: white; border: 0; border-radius: 8px; padding: .5rem 1rem; font: inherit; cursor: pointer; text-decoration: none; display: inline-block; }
+button.primary:hover, a.button:hover { background: var(--orange-dark); }
+.status { padding: .1rem .5rem; border-radius: 999px; font-size: .8rem; }
+.status-queued { background: #eef1f5; } .status-running { background: #fff3e3; } .status-done { background: #e6f4ea; } .status-failed { background: #fbd5d5; }
+progress { width: 100%; height: 1rem; accent-color: var(--orange); }
+pre.trace { white-space: pre-wrap; font-size: .8rem; max-height: 20rem; overflow: auto; }

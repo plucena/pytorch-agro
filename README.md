@@ -62,7 +62,7 @@ This scores the method on every issue date of the split and writes `REPORT.md`, 
 
 ## Web app (local)
 
-A Django app for browsing the synthetic test data and running forecasts with `models/hybrid_v1`. The plan is in `plans/WEBAPP.md`. So far it has the overview page, plot-season browsing (list with filters and a farm map; detail with sample and weather charts), and forecasts: pick a forecast date on a plot-season and see `hybrid_v1`'s predicted curves and recommended harvest date, next to the simulator's truth (true best day and regret), with editable processor limits and an expected-value mode that adds an 80% range for the best harvest day. The first forecast after the server starts takes about 20 s while the model and data load.
+A Django app for browsing the synthetic test data and running forecasts with `models/hybrid_v1`. The plan is in `plans/WEBAPP.md`. So far it has the overview page, plot-season browsing (list with filters and a farm map; detail with sample and weather charts), and forecasts: pick a forecast date on a plot-season and see `hybrid_v1`'s predicted curves and recommended harvest date, next to the simulator's truth (true best day and regret), with editable processor limits and an expected-value mode that adds an 80% range for the best harvest day. Batch runs (`/runs/`) score a whole test split in the background, with CSV export, and a JSON API serves forecasts and runs (`POST /api/forecast`, `POST /api/runs`, `GET /api/runs/<id>`). The first forecast after the server starts takes about 20 s while the model and data load.
 
 ```bash
 .venv/bin/pip install -e ".[dev,web]"
@@ -70,6 +70,7 @@ cd webapp
 ../.venv/bin/python manage.py migrate
 ../.venv/bin/python manage.py import_synthetic   # test splits of data/synthetic/v0.2/reference (~15 s)
 ../.venv/bin/python manage.py runserver      # http://127.0.0.1:8000
+../.venv/bin/python manage.py qcluster       # background worker for batch runs (another terminal)
 ../.venv/bin/python manage.py test
 ```
 

@@ -20,7 +20,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8", "matplotlib>=3.8"]
-web = ["django>=5.2", "django-htmx>=1.19", "plotly>=5.24"]
+web = ["django>=5.2", "django-htmx>=1.19", "plotly>=5.24", "django-q2>=1.7"]
 
 [project.scripts]
 agro = "pytorch_agro.cli:main"

@@ -15,7 +15,7 @@
     <nav>
       <a href="{% url 'home' %}" class="{% if request.resolver_match.url_name == 'home' %}active{% endif %}">Overview</a>
       <a href="{% url 'plot_list' %}" class="{% if request.resolver_match.url_name == 'plot_list' or request.resolver_match.url_name == 'plot_detail' %}active{% endif %}">Plot-seasons</a>
-      <span class="soon" title="Milestone W6">Batch runs</span>
+      <a href="{% url 'run_list' %}" class="{% if request.resolver_match.url_name == 'run_list' or request.resolver_match.url_name == 'run_detail' %}active{% endif %}">Batch runs</a>
     </nav>
     <span class="badge synthetic">synthetic data</span>
   </header>

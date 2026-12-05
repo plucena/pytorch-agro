@@ -1,0 +1,10 @@
+{% extends "base.html" %}
+{% block title %}Run {{ run.pk }}{% endblock %}
+{% block content %}
+<p class="crumbs"><a href="{% url 'run_list' %}">Batch runs</a> / run {{ run.pk }}</p>
+<section class="hero">
+  <h1>Run {{ run.pk }}: {{ run.split }}{% if run.cohort %}, cohort {{ run.cohort }}{% endif %} · {{ run.get_mode_display }}</h1>
+  <p><code>{{ run.model_name }}</code> · created {{ run.created_at|date:"Y-m-d H:i" }}</p>
+</section>
+<div id="run-body">{% include "forecasts/_run_body.html" %}</div>
+{% endblock %}

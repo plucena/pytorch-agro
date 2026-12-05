@@ -1,0 +1,52 @@
+{% if run.status == "queued" or run.status == "running" %}
+<div class="card" hx-get="{% url 'run_detail' run.pk %}" hx-trigger="every 2s" hx-target="#run-body">
+  <h2>{{ run.status|capfirst }}</h2>
+  {% if run.status == "queued" %}
+    <p>Waiting for the background worker. If nothing happens, start it in another terminal:
+       <code>cd webapp && ../.venv/bin/python manage.py qcluster</code></p>
+  {% else %}
+    <progress max="{{ run.n_issues|default:1 }}" value="{{ run.n_done }}"></progress>
+    <p class="muted">{{ run.n_done }} of {{ run.n_issues|default:"…" }} forecast dates scored</p>
+  {% endif %}
+</div>
+{% elif run.status == "failed" %}
+<div class="notice error-box"><strong>The run failed.</strong><pre class="trace">{{ run.error }}</pre></div>
+{% else %}
+<div class="grid">
+  <article class="card">
+    <h2>Summary</h2>
+    <dl class="kv">
+      <dt>Forecast dates</dt><dd>{{ run.n_issues }} <span class="muted">({{ run.seconds|floatformat:0 }} s)</span></dd>
+      <dt>Mean regret</dt><dd><strong>{% widthratio run.summary.regret_mean 1 100 %}%</strong> <span class="muted">({{ run.summary.regret_mean|floatformat:4 }}; P90 {{ run.summary.regret_p90|floatformat:3 }})</span></dd>
+      <dt>Avoidable violations</dt><dd>{% widthratio run.summary.violation_rate 1 100 %}%</dd>
+      <dt>Flag recall</dt><dd>{{ run.summary.flag_recall|floatformat:2|default:"—" }} <span class="muted">(no-feasible-date cases caught)</span></dd>
+      <dt>Date error</dt><dd>{{ run.summary.date_mae|floatformat:1 }} days mean · {% widthratio run.summary.hit_14 1 100 %}% within 14 days</dd>
+      {% if run.summary.p10_p90_coverage is not None %}<dt>80% range coverage</dt><dd>{% widthratio run.summary.p10_p90_coverage 1 100 %}% · {{ run.summary.p10_p90_width|floatformat:0 }} days wide</dd>{% endif %}
+      <dt>Feasible issue dates</dt><dd>{% widthratio run.summary.oracle_feasible 1 100 %}%</dd>
+    </dl>
+    <p><a class="button" href="{% url 'run_csv' run.pk %}">Download predictions (CSV)</a></p>
+  </article>
+  <article class="card">
+    <h2>Against the final report</h2>
+    {% if final %}
+      <dl class="kv">
+        <dt>Final report</dt><dd>{% widthratio final.regret_mean 1 100 %}% regret ({{ final.regret_mean|floatformat:4 }}), {{ final.issues }} forecast dates, method <code>{{ final.method }}</code></dd>
+        <dt>This run</dt><dd>{{ run.summary.regret_mean|floatformat:4 }}, {{ run.n_issues }} forecast dates</dd>
+        <dt>Same result?</dt><dd>{% if final.match %}<strong class="good">yes, identical</strong>{% else %}<strong class="meh">no</strong>{% endif %}</dd>
+      </dl>
+      {% if final.note %}<p class="muted">{{ final.note }}</p>{% endif %}
+    {% else %}
+      <p class="muted">No final-report figure for these settings (custom limits, or the report isn't available).</p>
+    {% endif %}
+    <h3>Settings</h3>
+    <dl class="kv small">{% for k, v in run.processor.items %}<dt>{{ k }}</dt><dd>{{ v }}</dd>{% endfor %}</dl>
+  </article>
+</div>
+<article class="card wide">{{ chart|safe }}</article>
+<article class="card wide">
+  <h2>By variety</h2>
+  <table class="data compact"><thead><tr><th>Group</th><th>Variety</th><th class="num">Forecast dates</th><th class="num">Regret</th><th class="num">Violations</th><th class="num">Date error</th></tr></thead>
+    <tbody>{% for r in run.breakdowns.variety %}<tr><td>{{ r.variety_group }}</td><td>{{ r.variety }}</td><td class="num">{{ r.issues|floatformat:0 }}</td>
+      <td class="num">{% widthratio r.regret_mean 1 100 %}%</td><td class="num">{% widthratio r.violation_rate 1 100 %}%</td><td class="num">{{ r.date_mae|floatformat:1 }}</td></tr>{% endfor %}</tbody></table>
+</article>
+{% endif %}
