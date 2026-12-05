@@ -269,6 +269,150 @@ B3 curve forms in torch (θ_B3 + Δθ, scenario GDD) + residuals ──► weigh
 
 ---
 
+## Model files, parameters and how to use them
+
+### Files
+
+Each training run writes a folder under `runs/train/<name>/`. `runs/` is gitignored, so these files live only on the machine that trained them; rebuild them with the commands in "Reproduce".
+
+| File | Size | Content |
+|---|---|---|
+| `model.pt` | about 660 KB | everything needed to predict: network weights, configuration, normalizer, fitted B3 (hybrid only), tuned margin, history |
+| `history.csv` | a few KB | per-epoch losses, val regret and margin |
+| `train.log` | a few KB | the same, as text |
+
+**Trained checkpoints:**
+
+| Run | Kind | Best val regret | Val margin |
+|---|---|---|---|
+| `runs/train/hybrid_v1` | hybrid (seed 0), **recommended** | 7.51% | ratio +0.75 |
+| `runs/train/hybrid_v1_seed{1,2,3,4}` | hybrid | 7.58 / 7.63 / 7.65 / 7.74% | ratio +0.75 |
+| `runs/train/net_v1` | stand-alone MaturationNet (seed 0) | 14.2%* | ratio +1.25 |
+| `runs/train/net_v1_seed{1,2,3,4}` | stand-alone MaturationNet | 11.3 / 13.1 / 11.3 / 12.0%* | ratio +1.25 to +1.5 |
+
+\* on the 300-plot-season val subsample; the hybrid figures are on full val.
+
+**Contents of `model.pt`** (a Python dictionary saved with `torch.save`):
+
+| Key | Content |
+|---|---|
+| `state_dict` | network weights and biases (tables below) |
+| `model_config` | the `configs/model.yaml` settings used, including overrides (learning rate, `lambda_date`, seed, device) |
+| `kind` | `"hybrid"`, or missing for the stand-alone network |
+| `b3` | the fitted B3 (`CurveBaseline` object) the hybrid corrects; hybrid only |
+| `normalizer` | train-only means and standard deviations: 23 static, 14 daily and 6 sample features, plus the category vocabularies |
+| `season_days` | 480 |
+| `default_fruits` | fruit per hectare used when the crop-load estimate isn't available yet (train median, about 235,000) |
+| `best_val_regret`, `val_margin` | the early-stopping result and the safety margin tuned on val |
+| `history` | the same rows as `history.csv` |
+
+### Network weights and biases
+
+The hybrid has **160,653 values**: 158,904 weights, 1,742 biases, the learned count-noise scale, and B3's 6 prior standard deviations (a fixed buffer, not trained). The stand-alone MaturationNet has 160,131: the same backbone, a 10-output decoder, and no θ head. Everything is float32.
+
+| Module | Layers (shapes are weight; bias) | Weights | Biases | Role |
+|---|---|---|---|---|
+| `embeddings` | region (6 × 8), variety (8 × 8), variety group (4 × 8), rootstock (5 × 8); index 0 = unknown | 184 | — | category vectors |
+| `static_mlp` | Linear 78 → 64 (64 × 78; 64), GELU, Linear 64 → 64 (64 × 64; 64) | 9,088 | 128 | 23 static values + 23 masks + 32 embedding values → static context |
+| `sample_mlp` | Linear 13 → 64, Linear 64 → 64 | 4,928 | 128 | each available lab sample (7 features + 6 masks) |
+| `sample_out` | Linear 129 → 64 (mean, max, log count of samples) | 8,256 | 64 | sample-set context |
+| `context` | Linear 128 → 64, Linear 64 → 128 | 16,384 | 192 | FiLM γ and β (64 each) from [static, sample] context |
+| `daily_in` | Conv1d 16 → 64, kernel 1 (64 × 16 × 1; 64) | 1,024 | 64 | 16 daily channels → 64 features |
+| `tcn` | 8 causal blocks, each Conv1d 64 → 64 kernel 3 (64 × 64 × 3; 64) + LayerNorm (gain 64; bias 64); dilations 1, 2, 4, …, 128 | 98,816 | 1,024 | season-so-far weather and heat, day by day |
+| `decoder` | Linear 144 → 128 (128 × 144; 128), Linear 128 → 8 (8 × 128; 8) | 19,456 | 136 | per-day outputs: 4 residuals + 4 log-variances (stand-alone network: 10 outputs, 128 × 10) |
+| `theta_head` | Linear 128 → 6 (6 × 128; 6), hybrid only | 768 | 6 | correction Δθ to B3's 6 plot parameters |
+| `log_sigma_count` | scalar | 1 | — | noise scale of the fruit-count loss |
+| `prior_sd` | buffer (6,) | — | — | B3 prior standard deviations, which bound Δθ to ±2 SD |
+
+In the hybrid, `decoder.3` and `theta_head` were **initialized to zero**, so the untrained model is exactly B3. The trained values are the learned corrections.
+
+### B3 parameters inside the hybrid checkpoint
+
+B3 isn't trained by gradient descent. It's fitted by nonlinear least squares and ridge regression, and the fitted object is stored in `ck["b3"]`:
+
+| Part | Size | Content |
+|---|---|---|
+| Variety curves (`b3.curves_[variety]`) | 20 per variety × 7 varieties | weight (3), juice (6), Brix (4), acidity (3), retention (4) |
+| Plot-parameter prior (`b3.ridge_`) | 6 × 15 coefficients + 6 intercepts | θ prior mean from 11 static features + 4 rootstock indicators |
+| Prior width (`b3.prior_sd_`) | 6 | 0.069 (weight scale), 0.016 (speed), 0.007 (juice), 0.148 (Brix), 0.014 (acid), 0.087 (drop) |
+| Measurement noise (`b3.sigma_`) | 5 | weight 7.5 g, juice 0.019, Brix 0.33, acid 0.049, log count ratio 0.025 |
+
+**Fitted variety curves (main values):**
+
+| Variety | Max weight (g) | GDD at half weight | Juice peak | Brix ceiling | Acid floor (%) | Base drop / day | Extra drop after maturity / day | GDD where drop rises |
+|---|---|---|---|---|---|---|---|---|
+| Hamlin | 166.8 | 1,683 | 0.513 | 11.07 | 0.680 | 5.3e-4 | 3.4e-3 | 2,872 |
+| Westin | 176.9 | 1,704 | 0.522 | 11.15 | 0.730 | 6.0e-4 | 3.4e-3 | 2,948 |
+| Rubi | 155.4 | 1,699 | 0.512 | 11.21 | 0.733 | 4.8e-4 | 3.7e-3 | 2,882 |
+| Pera | 157.2 | 1,967 | 0.541 | 11.50 | 0.874 | 6.8e-4 | 2.9e-3 | 3,331 |
+| Valencia | 185.3 | 2,254 | 0.547 | 11.80 | 0.915 | 6.3e-4 | 2.9e-3 | 3,828 |
+| Natal | 174.0 | 2,229 | 0.533 | 11.81 | 0.915 | 6.4e-4 | 2.8e-3 | 3,860 |
+| Folha Murcha | 191.6 | 2,391 | 0.528 | 12.25 | 0.954 | 6.1e-4 | 2.8e-3 | 4,235 |
+
+These are close to the simulator's settings for each variety (for example, Pera's fruit drop rises at about 3,330 GDD against a true maturity of about 3,550 adjusted for rootstock). That closeness is what makes B3 strong on synthetic data.
+
+### How to use a trained model
+
+**Command line:** recommendations for every issue date of a split, with the checkpoint's own val margin. The test splits are reserved for the final report (`agro final`).
+
+```bash
+.venv/bin/agro predict --data data/synthetic/v0.2/reference --checkpoint runs/train/hybrid_v1/model.pt \
+    --split val --out runs/predict/hybrid_v1_val.csv
+# columns: ps_id, issue_idx, tau_day, issue_date, recommended_day, status, recommended_date
+```
+
+**Python: curves and a recommendation for any plot-season and issue date:**
+
+```python
+from pathlib import Path
+
+from pytorch_agro.config import load_data_config, load_processor_config
+from pytorch_agro.data.dataset import SyntheticTables
+from pytorch_agro.decision.rule import decide
+from pytorch_agro.evaluate import decision_processor
+from pytorch_agro.train import MaturationNetForecaster
+
+processor = load_processor_config("configs/processor.yaml")
+tables = SyntheticTables("data/synthetic/v0.2/reference", load_data_config("configs/data.yaml"), processor)
+model = MaturationNetForecaster.load(Path("runs/train/hybrid_v1/model.pt"), processor)
+
+issues = tables.issues[tables.issues["split"] == "val"].head(5)  # any rows with ps_id and tau_day
+pred = model.predict(tables, issues)  # curves for days 100..480: weight_g, juice_frac, brix, acid, retention
+dec = decide(pred.curves, pred.fruits_per_ha, pred.days, issues["tau_day"].to_numpy(),
+             decision_processor(processor, model.val_margin_))
+print(dec.day, dec.status)  # recommended day since bloom, and "feasible" or "no_feasible_date"
+```
+
+For data without true curves (new seasons), load with `SyntheticTables(..., load_curves=False)`. The oracle columns are then missing, but `predict` still works.
+
+**Python: expected-value decision with date intervals** (the best setting found on val):
+
+```python
+from pytorch_agro.uncertainty import EVForecaster, HybridSampler
+
+ev = EVForecaster(HybridSampler(model, device="cpu"), processor)
+ev.spread_, ev.margin_, ev.interval_spread_ = 0.5, 0.5, 2.0  # frozen from val (configs/final.yaml)
+out = ev.predict(tables, issues)
+print(out.day, out.status, out.date_quantiles, out.p_no_feasible)  # day, flag, P10/P50/P90, P(no feasible)
+```
+
+**Inspecting the weights and B3's parameters:**
+
+```python
+import torch
+
+ck = torch.load("runs/train/hybrid_v1/model.pt", map_location="cpu", weights_only=False)
+for name, tensor in ck["state_dict"].items():
+    print(name, tuple(tensor.shape))
+theta_head = ck["state_dict"]["theta_head.weight"]  # (6, 128): context → Δθ
+b3 = ck["b3"]
+print(b3.curves_["Pera"].w, b3.prior_sd_)
+```
+
+`weights_only=False` is needed because the checkpoint holds Python objects (the fitted B3 and the configuration). Like any pickle, it runs code when loaded, so only load checkpoints you trust.
+
+---
+
 ## Decision layer
 
 ### Hard rule (`src/pytorch_agro/decision/rule.py`)

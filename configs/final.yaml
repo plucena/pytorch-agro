@@ -1,0 +1,26 @@
+# Final test report (milestone 9): every setting below was chosen on the VAL split before any test
+# scoring. `agro final` reads these values; it never tunes anything on test.
+data_root: data/synthetic/v0.2
+reference: reference
+variants: [reference, alt_drop, alt_maturation, harvest_censored, late_weight_loss]
+splits: [test, test_ood]
+
+methods:
+  # fixed safety margins: runs/backtest/v0.2/reference/val/<method>_tuned/summary.json
+  b0_calendar: {kind: baseline, margin: 72.0, variants: all}
+  b1_gdd: {kind: baseline, margin: 48.0, variants: all}
+  b2_gbm: {kind: baseline, margin: 33.0, variants: all}
+  b3_curves: {kind: baseline, margin: 1.0, variants: all}
+  # hybrid seed 0 (runs/train/hybrid_v1): margin from runs/backtest/v0.2/reference/val/hybrid_net_tuned
+  hybrid_net: {kind: hybrid, checkpoint: runs/train/hybrid_v1/model.pt, margin: 0.75, variants: all}
+  # seed spread on reference only; each checkpoint's own val margin (0.75 for all four)
+  hybrid_seed1: {kind: hybrid, checkpoint: runs/train/hybrid_v1_seed1/model.pt, margin: 0.75, variants: [reference]}
+  hybrid_seed2: {kind: hybrid, checkpoint: runs/train/hybrid_v1_seed2/model.pt, margin: 0.75, variants: [reference]}
+  hybrid_seed3: {kind: hybrid, checkpoint: runs/train/hybrid_v1_seed3/model.pt, margin: 0.75, variants: [reference]}
+  hybrid_seed4: {kind: hybrid, checkpoint: runs/train/hybrid_v1_seed4/model.pt, margin: 0.75, variants: [reference]}
+  # expected value: runs/backtest/v0.2/reference/val/hybrid_net_ev/summary.json
+  hybrid_ev: {kind: hybrid_ev, checkpoint: runs/train/hybrid_v1/model.pt, decision_spread: 0.5, ratio_margin: 0.5,
+              interval_spread: 2.0, device: mps, variants: [reference]}
+  # B3 expected value: decision settings from runs/backtest/v0.2/reference/val/b3_curves_ev (milestone 8);
+  # interval_spread null = calibrate on val (80% coverage target) before scoring test
+  b3_curves_ev: {kind: b3_ev, decision_spread: 0.5, ratio_margin: 0.5, interval_spread: null, variants: [reference]}

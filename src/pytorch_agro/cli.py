@@ -183,6 +183,21 @@ def _sensitivity(args: argparse.Namespace) -> int:
     return 0
 
 
+def _final(args: argparse.Namespace) -> int:
+    from pytorch_agro.final import load_plan, run_final
+
+    plan = load_plan(args.config)
+    only = args.only.split(",") if args.only else None
+    results = run_final(plan, load_processor_config(args.processor), load_data_config(args.data_config),
+                        Path(args.out), force=args.force, only=only)  # fmt: skip
+    overall = results[results["scope"] == "all"].pivot_table(
+        index="method", columns=["variant", "split"], values="regret_mean"
+    )
+    print(overall.to_string(float_format=lambda v: f"{v:.3f}"))
+    print(f"wrote {Path(args.out) / 'final_results.csv'}")
+    return 0
+
+
 def _stress(args: argparse.Namespace) -> int:
     from pytorch_agro.stress import run_stress, write_stress_report
 
@@ -308,6 +323,15 @@ def build_parser() -> argparse.ArgumentParser:
     se.add_argument("--processor", default="configs/processor.yaml")
     se.add_argument("--data-config", default="configs/data.yaml")
     se.set_defaults(func=_sensitivity)
+
+    fi = sub.add_parser("final", help="score the test splits ONCE with settings frozen from val (milestone 9)")
+    fi.add_argument("--config", default="configs/final.yaml")
+    fi.add_argument("--out", default="runs/final")
+    fi.add_argument("--only", default=None, help="comma-separated method names from the config")
+    fi.add_argument("--force", action="store_true", help="overwrite a finished final report")
+    fi.add_argument("--processor", default="configs/processor.yaml")
+    fi.add_argument("--data-config", default="configs/data.yaml")
+    fi.set_defaults(func=_final)
 
     st = sub.add_parser("stress", help="fit methods on the reference simulator and score them on every variant")
     st.add_argument("--data-root", required=True, help="folder holding prepared variants, e.g. data/synthetic/v0.2")
