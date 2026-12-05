@@ -1,0 +1,23 @@
+{% load static %}<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}Harvest forecasts{% endblock %} · pytorch-agro</title>
+  <link rel="stylesheet" href="{% static 'css/app.css' %}">
+  {% block head %}{% endblock %}
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="{% url 'home' %}">🍊 Harvest forecasts</a>
+    <nav>
+      <a href="{% url 'home' %}" class="{% if request.resolver_match.url_name == 'home' %}active{% endif %}">Overview</a>
+      <span class="soon" title="Milestone W2">Plot-seasons</span>
+      <span class="soon" title="Milestone W6">Batch runs</span>
+    </nav>
+    <span class="badge synthetic">synthetic data</span>
+  </header>
+  <main>{% block content %}{% endblock %}</main>
+  <footer>pytorch-agro · local app · model <code>{{ card.name|default:"hybrid_v1" }}</code></footer>
+</body>
+</html>

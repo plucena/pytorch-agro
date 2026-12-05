@@ -1,0 +1,68 @@
+{% extends "base.html" %}
+{% block title %}Overview{% endblock %}
+{% block content %}
+<section class="hero">
+  <h1>Orange harvest-date forecasts</h1>
+  <p>Browse the synthetic test seasons and run the <strong>{{ card.name }}</strong> model: maturation curves,
+    the recommended harvest date, and how it compares with the true best day.</p>
+</section>
+
+{% if not final_report_done %}
+<div class="notice">
+  <strong>Final test report still running.</strong> Model forecasts on the test data are enabled once
+  <code>{{ final_report_marker }}</code> exists, so the single frozen scoring of the test splits (milestone 9) comes first.
+</div>
+{% endif %}
+
+<div class="grid">
+  <article class="card">
+    <h2>Model</h2>
+    {% if card.ok %}
+      <dl class="kv">
+        <dt>Name</dt><dd><code>{{ card.name }}</code> ({{ card.kind }}: MaturationNet correcting B3)</dd>
+        <dt>Validation regret</dt><dd>{{ card.best_val_regret_pct }} <span class="muted">(share of the best day's juice lost, on the val split)</span></dd>
+        <dt>Safety margin</dt><dd>ratio limit + {{ card.safety_margin }}</dd>
+        {% if card.expected_value %}
+        <dt>Expected-value rule</dt>
+        <dd>decision spread {{ card.expected_value.decision_spread }}, ratio margin +{{ card.expected_value.ratio_margin }},
+            interval spread {{ card.expected_value.interval_spread }}</dd>
+        {% endif %}
+        <dt>Architecture</dt><dd>hidden {{ card.architecture.hidden }}, TCN dilations {{ card.architecture.tcn_dilations|join:", " }}, season {{ card.architecture.season_days }} days</dd>
+        <dt>Trained on</dt><dd>{{ card.training_data.n_plot_seasons }} plot-seasons ({{ card.training_data.split }} split, records up to {{ card.training_data.latest_record_date }})</dd>
+        <dt>Source</dt><dd><code>{{ card.source_checkpoint }}</code> · commit <code>{{ card.git_commit }}</code></dd>
+      </dl>
+      <h3>Files</h3>
+      <ul class="files">
+        {% for f in card.files %}<li><code>{{ f.name }}</code> <span class="muted">{{ f.kb|floatformat:1 }} KB</span></li>{% endfor %}
+      </ul>
+    {% else %}
+      <p class="error">{{ card.error }}</p>
+    {% endif %}
+  </article>
+
+  <article class="card">
+    <h2>Data</h2>
+    {% if data.ok %}
+      <dl class="kv">
+        <dt>Folder</dt><dd><code>{{ data.path }}</code></dd>
+        <dt>Test plot-seasons</dt><dd>{{ data.plot_seasons.test }} <span class="muted">(crop years {{ data.crop_years|first }}–{{ data.crop_years|last }})</span></dd>
+        <dt>Out-of-region test</dt><dd>{{ data.plot_seasons.test_ood }} <span class="muted">(Triângulo Mineiro, never seen in training)</span></dd>
+        <dt>Farms</dt><dd>{{ data.farms }}</dd>
+      </dl>
+    {% else %}
+      <p class="error">{{ data.error }}</p>
+    {% endif %}
+
+    <h2>Processor limits</h2>
+    {% if card.processor %}
+      <dl class="kv">
+        <dt>Objective</dt><dd>{{ card.processor.objective }} (kg per hectare)</dd>
+        <dt>Brix / acid ratio</dt><dd>{{ card.processor.ratio_min }} – {{ card.processor.ratio_max }}</dd>
+        <dt>Minimum juice</dt><dd>{{ card.processor.juice_min }}</dd>
+        <dt>Minimum Brix</dt><dd>{{ card.processor.brix_min }} °Bx</dd>
+        <dt>Booking lead</dt><dd>{{ card.processor.booking_lead_days }} days</dd>
+      </dl>
+    {% endif %}
+  </article>
+</div>
+{% endblock %}

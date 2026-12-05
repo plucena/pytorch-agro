@@ -6,3 +6,5 @@ __pycache__/
 *.egg-info/
 .pytest_cache/
 .DS_Store
+webapp/db.sqlite3
+webapp/staticfiles/

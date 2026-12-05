@@ -60,6 +60,27 @@ This scores the method on every issue date of the split and writes `REPORT.md`, 
 - **`--tune-margin`:** picks each method's safety margin on val.
 - **Reference methods:** `oracle_curves` and `oracle_shift_<days>` read the hidden truth. They exist only to check the scoring.
 
+## Web app (local)
+
+A Django app for browsing the synthetic test data and running forecasts with `models/hybrid_v1`. The plan is in `plans/WEBAPP.md`; only the skeleton and the overview page exist so far.
+
+```bash
+.venv/bin/pip install -e ".[dev,web]"
+cd webapp
+../.venv/bin/python manage.py migrate
+../.venv/bin/python manage.py runserver      # http://127.0.0.1:8000
+../.venv/bin/python manage.py test
+```
+
+The app has no login and is meant for local use only. Override paths with environment variables:
+
+| Variable | Default |
+|---|---|
+| `AGRO_DATA_DIR` | `data/synthetic/v0.2/reference` |
+| `AGRO_MODEL_DIR` | `models/hybrid_v1` |
+| `AGRO_PROCESSOR_CONFIG` | `configs/processor.yaml` |
+| `AGRO_DB_PATH` | `webapp/db.sqlite3` |
+
 ## Configuration
 
 | File | Settings |
