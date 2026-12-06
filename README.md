@@ -1,4 +1,4 @@
-# pytorch-agro
+# orange harvest predictor
 
 Recommends the harvest date for an orange plot in Brazil, choosing the day that gives the most fruit weight and juice. The model forecasts maturation curves (fruit weight, juice %, Brix, acidity and fruit retention), and a shared harvest rule then picks the date within the processor's quality limits.
 
@@ -21,14 +21,15 @@ python3.12 -m venv .venv
 
 Each run writes these files, plus a `DATA_CARD.md` that summarizes the dataset:
 
-| File | Content |
-|---|---|
-| `plots.parquet` | features, availability dates, cohort and split for each plot-season |
-| `weather.parquet` | daily weather, one continuous series per farm |
-| `samples.parquet` | noisy maturation samples and fruit counts |
-| `truth.parquet` | hidden values (evaluation only) |
-| `curves.parquet` | noise-free daily curves (evaluation only) |
-| `splits.json` | cohorts and crop-year splits |
+
+| File              | Content                                                             |
+| ----------------- | ------------------------------------------------------------------- |
+| `plots.parquet`   | features, availability dates, cohort and split for each plot-season |
+| `weather.parquet` | daily weather, one continuous series per farm                       |
+| `samples.parquet` | noisy maturation samples and fruit counts                           |
+| `truth.parquet`   | hidden values (evaluation only)                                     |
+| `curves.parquet`  | noise-free daily curves (evaluation only)                           |
+| `splits.json`     | cohorts and crop-year splits                                        |
 
 ## Prepare the issue-date dataset
 
@@ -37,6 +38,7 @@ Each run writes these files, plus a `DATA_CARD.md` that summarizes the dataset:
 ```
 
 This step writes two files:
+
 - **`issues.parquet`:** one row per plot-season and issue date, holding the oracle's best date for that issue date (`t_star_day`) and the lead time.
 - **`normalizer.json`:** scalers and vocabularies, fitted on the train split only.
 
@@ -49,6 +51,7 @@ In Python, `pytorch_agro.data.dataset.IssueDataset` serves items that contain on
 ```
 
 This scores the method on every issue date of the split and writes `REPORT.md`, `summary.json` and `per_issue.parquet` under `runs/backtest/`.
+
 - **Metrics:** regret against the oracle, quality-limit violations, "no feasible date" flags, date error and curve error.
 - **Breakdowns:** lead time, variety, region, greening (HLB) level and farm cohort.
 - **Test splits:** these are refused unless you pass `--final`.
@@ -85,12 +88,13 @@ cd webapp
 
 The app has no login and is meant for local use only. Override paths with environment variables:
 
-| Variable | Default |
-|---|---|
-| `AGRO_DATA_DIR` | `data/synthetic/v0.2/reference` |
-| `AGRO_MODEL_DIR` | `models/hybrid_v1` |
-| `AGRO_PROCESSOR_CONFIG` | `configs/processor.yaml` |
-| `AGRO_DB_PATH` | `webapp/db.sqlite3` |
+
+| Variable                | Default                         |
+| ----------------------- | ------------------------------- |
+| `AGRO_DATA_DIR`         | `data/synthetic/v0.2/reference` |
+| `AGRO_MODEL_DIR`        | `models/hybrid_v1`              |
+| `AGRO_PROCESSOR_CONFIG` | `configs/processor.yaml`        |
+| `AGRO_DB_PATH`          | `webapp/db.sqlite3`             |
 
 ## Updating the model
 
@@ -98,11 +102,12 @@ The app has no login and is meant for local use only. Override paths with enviro
 
 ## Configuration
 
-| File | Settings |
-|---|---|
-| `configs/synth.yaml` | generator parameters and simulator variants |
+
+| File                     | Settings                                                  |
+| ------------------------ | --------------------------------------------------------- |
+| `configs/synth.yaml`     | generator parameters and simulator variants               |
 | `configs/processor.yaml` | objective (juice or solids), quality limits, booking lead |
-| `configs/data.yaml` | farm cohorts, crop-year splits, embargo years |
+| `configs/data.yaml`      | farm cohorts, crop-year splits, embargo years             |
 
 ## Tests
 

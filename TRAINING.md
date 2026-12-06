@@ -17,8 +17,8 @@ This page explains how the harvest model **`hybrid_v1`** is trained: the techniq
 
 Checkpoints are chosen by **harvest regret on the val split**, not by the training loss.
 
-- **Harvest regret** is the share of juice per hectare lost by harvesting on the model's recommended day instead of the best possible day. Both days are judged on the simulator's true, noise-free curves. For example, if the best day would give 10,000 kg of juice per hectare and the recommended day gives 9,200 kg, the regret is 8%. A recommended day that breaks one of the processor's quality limits counts as a total loss (100% regret), because the load would be rejected. The score of a checkpoint is the mean regret over every val forecast date that has a feasible best day.
-- **The val split** holds the 2020 seasons of cohort A and cohort B farms (§7). The network never trains on them, so the score shows how the model does on a season it hasn't seen, and on cohort B, on farms it hasn't seen.
+- **Harvest regret** is the share of juice per hectare lost by harvesting on the model's recommended day instead of the best possible day (the oracle's day, §4). Both days are judged on the simulator's true, noise-free curves. For example, if the best day would give 10,000 kg of juice per hectare and the recommended day gives 9,200 kg, the regret is 8%. A recommended day that breaks one of the processor's quality limits counts as a total loss (100% regret), because the load would be rejected. The score of a checkpoint is the mean regret over every val forecast date that has a feasible best day.
+- **The val split** holds the 2020 seasons of cohort A and cohort B farms (§8). The network never trains on them, so the score shows how the model does on a season it hasn't seen, and on cohort B, on farms it hasn't seen.
 - **Why not the training loss:** the loss measures how well the curves fit the lab samples, but what matters is the harvest date picked from those curves. A small curve error near the day the sugar-to-acid ratio crosses its limit can move the date a lot, while a larger error far from harvest may not move it at all. Selecting on regret scores the decision directly.
 
 After training, the decision settings are tuned on val and the model is exported to a folder with no Python pickles.
@@ -216,7 +216,7 @@ The curves are then built in three steps:
 
 #### One training step
 
-1. **Build a batch** of 64 examples. Each is one train plot-season at one random forecast date, with only what was known that day, plus B3's θ_B3 and variety parameters for that date (§7, §2).
+1. **Build a batch** of 64 examples. Each is one train plot-season at one random forecast date, with only what was known that day, plus B3's θ_B3 and variety parameters for that date (§8, §2).
 2. **Forward pass:** the backbone encodes the inputs; the heads output Δθ, the daily residuals and the log-variances; the curves are built as above for all 481 days of the season.
 3. **Loss** (§3.2): the curves are compared with **every lab sample of the season**, including those taken after the forecast date. A correction penalty is added, so a correction must reduce the error by more than it costs.
 4. **Backward pass:** PyTorch's autograd computes the gradient of the loss with respect to every network weight. It flows through the residuals and through B3's formulas into Δθ, then into the heads and the backbone.
@@ -287,7 +287,7 @@ For `hybrid_v1`: epoch 0 (B3) scored 8.64%, epoch 18 scored 7.51% and was kept, 
 
 ### 3.5 After training
 
-These steps don't change the weights. They tune how the curves become a date, on val only:
+These steps don't change the weights. They tune how the shared harvest rule (§4) turns the curves into a date, on val only:
 
 1. **Safety margin:** already tuned at each val check (§3.4). The best checkpoint's margin, +0.75 on the sugar-to-acid ratio limit for `hybrid_v1`, is saved with it and exported as `safety_margin`.
 2. **Expected-value rule** (`agro backtest --uncertainty`, `uncertainty.py`): `HybridSampler` draws 50 curve sets per forecast date (10 analog weather years × 5 draws of θ from the Laplace covariance). A grid search picks the decision spread and ratio margin with the lowest regret (0.5 and +0.5), and separately the interval spread whose P10–P90 coverage is closest to 80% (2.0).
@@ -295,7 +295,102 @@ These steps don't change the weights. They tune how the curves become a date, on
 
 ---
 
-## 4. Other models that could be used (not tried yet)
+## 4. The shared harvest rule: from curves to a date
+
+Code: `src/pytorch_agro/decision/rule.py` (`decide`, `objective_values`, `constraint_violation`), with the oracle in `decision/oracle.py`, the safety margin in `evaluate.py` (`decision_processor`) and the expected-value version in `uncertainty.py` (`ev_decide`). Settings: `configs/processor.yaml`.
+
+The models in §2 and §3 don't predict a date. They predict **maturation curves**: fruit weight, juice fraction, Brix, acidity and retention, for every day of the season. A single function, `decide`, turns any set of curves into a recommended harvest day. It is **shared**: B3, the stand-alone network, the hybrid and the oracle all use the same rule. Differences in regret therefore come only from the quality of the curves, never from different ways of picking a date. (The date baselines B0–B2 predict a day directly and skip the rule.)
+
+The rule itself is not learned. It is a fixed calculation from the processor's settings.
+
+```
+ curves for every candidate day ──┐
+ (weight, juice, Brix, acidity,   │
+  retention)                      │
+ fruits per hectare ──────────────┼──► 1. candidate ──► 2. juice ──► 3. quality ──► 4. choose ──► day + status
+ forecast date τ ─────────────────┤       window         per ha        limits          the day
+ processor settings ──────────────┘    [τ+7, 480]        J(d)          met?
+ (limits, objective, lead time)
+```
+
+### The four steps
+
+1. **Candidate window.** Only days from **τ + 7** (the booking lead: a harvest must be booked a week ahead) to **day 480 after bloom** (the end of the season) can be chosen.
+2. **Juice per hectare on each day:**
+   ```
+   J(d) = fruits per ha × retention(d) × weight(d) / 1000 × juice fraction(d)        (kg of juice per ha)
+   ```
+   Fruits per hectare is trees per hectare × the crop-load estimate. When the crop load isn't known yet, the training median is used. With `objective: solids`, J is multiplied by Brix / 100 to give kg of soluble solids instead.
+3. **Quality limits.** A day is **feasible** when the processor would accept the fruit:
+   ```
+   10 ≤ Brix / acidity ≤ 18       juice fraction ≥ 0.45       Brix ≥ 9
+   ```
+4. **Choose:**
+   - among the feasible days in the window, the day with the **most juice per hectare**. Ties go to the earliest day. Status `feasible`.
+   - if no day is feasible, the **least-bad day**: the one with the smallest total shortfall, each limit's shortfall divided by the limit itself. Status `no_feasible_date`, so the user knows the forecast doesn't expect the fruit to qualify.
+   - if the window is empty, no day (−1) and status `no_window`. The forecast schedule stops early enough that this doesn't happen in practice.
+
+### Why the best day is usually the first acceptable one
+
+The limits usually decide the timing, not the juice curve. In most seasons, by the time the sugar-to-acid ratio (Brix / acidity) reaches 10, juice per hectare has stopped growing: fruit weight has levelled off while fruit keeps dropping. Every later day then gives less juice, so the best day is usually **the first day the ratio reaches 10** (MODEL.md §4).
+
+That makes the ratio crossing the critical prediction:
+
+```
+ juice per ha  ▲      ╭──────╮
+               │    ╱          ╲___
+               │  ╱                 ╲____
+               └──────────────┬──────────────► days
+                              │
+ Brix / acid   ▲              │      ╱
+               │              │   ╱
+          10 ──┼──────────────●╱  ← first feasible day: usually the best day
+               │          ╱   │
+               └──────────────┴──────────────► days
+                  not feasible │ feasible
+```
+
+A forecast that picks a day just before the true crossing gives fruit the processor rejects, which is scored as a total loss. A forecast a few days late loses only a little juice. The rule's two refinements below exist because of that asymmetry.
+
+### The oracle: the yardstick
+
+The **oracle** applies the same rule to the simulator's **true, noise-free curves** and the true fruit count. For each forecast date τ, it gives the best day still possible, **t\*_τ**, and its juice per hectare, J\*. `agro prepare` computes these for every forecast date and stores them in `issues.parquet`.
+
+Regret is measured against the oracle: the recommended day is looked up on the **true** curves, and
+
+```
+regret = (J* − true juice per ha on the recommended day) / J*
+```
+
+A recommended day that breaks a true quality limit earns nothing (`infeasible_value: 0`), so its regret is 100%. Forecast dates where even the oracle finds no feasible day are left out of the mean.
+
+### How the models use the rule
+
+| Way the rule is used | What changes | Where it's used |
+|---|---|---|
+| **Hard rule with a safety margin** | the model decides as if the lower ratio limit were 10 + margin (+0.75 for `hybrid_v1`), so it waits a little past its predicted crossing. The margin is tuned on val, from 0 to 3 in steps of 0.25 (§3.4). The oracle and the scoring keep the real limit of 10 | checkpoint selection during training; `agro predict`; the web app's fixed mode |
+| **Expected-value rule** | the model draws 50 sets of curves (10 historical weather years × 5 draws of θ). For each day it averages J(d) over the samples, counting 0 for samples where the day breaks the limits (with a ratio margin of +0.5), and picks the day with the highest average. Each sample's own best day, under the real limits, gives the P10/P50/P90 range for the true best day. If more than half the samples have no feasible day, it returns the least-bad day with status `no_feasible_date` (§3.5) | the shipped decision for `hybrid_v1`: 7.1% val regret against 7.5% with the hard rule |
+| **Soft rule (differentiable)** | a smooth version for training: a softmax over days of log juice plus soft quality limits, giving an expected harvest day that gradients can flow through (§3.2) | an optional loss term; weight 0 in `hybrid_v1` |
+
+Without a margin, every method loses a third or more of the juice (B3: 38.5% val regret), because deciding at the predicted crossing misses the limit about half the time.
+
+### Processor settings (`configs/processor.yaml`)
+
+| Setting | Value | Meaning |
+|---|---|---|
+| `objective` | `juice` | maximize kg of juice per ha (`solids`: kg of soluble solids) |
+| `ratio_min`, `ratio_max` | 10, 18 | accepted range of Brix / acidity |
+| `juice_min` | 0.45 | minimum juice fraction |
+| `brix_min` | 9 | minimum Brix |
+| `booking_lead_days` | 7 | earliest pick: forecast date + 7 days |
+| `season_end_days` | 480 | last candidate day, counted from bloom |
+| `infeasible_value` | 0 | share of the best day's juice earned by a pick that breaks the true limits (0 = load rejected) |
+
+Changing these settings changes both the oracle and every model's decision. The oracle is recomputed each time the data is loaded, so t\*_τ follows the new settings; run `agro prepare` again to refresh `issues.parquet`. With `lambda_date` 0 the network's training loss doesn't use the limits, but the checkpoint was chosen under them, and the margins and expected-value settings must be tuned again on val.
+
+---
+
+## 5. Other models that could be used (not tried yet)
 
 **Already tried:**
 
@@ -347,7 +442,7 @@ Everything below is **untried**. Each row is a candidate with a reason to expect
 
 ---
 
-## 5. Tools and libraries
+## 6. Tools and libraries
 
 All dependencies are declared in [pyproject.toml](pyproject.toml). Python 3.11 or later is required; the project uses 3.12.
 
@@ -362,7 +457,7 @@ All dependencies are declared in [pyproject.toml](pyproject.toml). Python 3.11 o
 | **scikit-learn**      | ≥ 1.4       | `Ridge` for B3's prior on θ; `HistGradientBoostingRegressor` for the B2 baseline                                                                                                                     |
 | **pydantic**          | ≥ 2.6       | validated configuration objects (`ModelConfig`, `DataConfig`, `ProcessorConfig` in `config.py`)                                                                                                       |
 | **PyYAML**            | ≥ 6         | the`configs/*.yaml` files and `--set` overrides                                                                                                                                                       |
-| pytest                | ≥ 8 (dev)   | the training and leakage tests (§9)                                                                                                                                                                  |
+| pytest                | ≥ 8 (dev)   | the training and leakage tests (§10)                                                                                                                                                                  |
 | matplotlib            | ≥ 3.8 (dev) | sanity plots from`agro synth --plots`                                                                                                                                                                 |
 | hatchling             | build        | packaging; installs the`agro` command line                                                                                                                                                            |
 | GitHub Actions        | CI           | runs the test suite on CPU-only PyTorch on every push and pull request (`.github/workflows/ci.yml`)                                                                                                   |
@@ -373,7 +468,7 @@ The web app's libraries (Django, HTMX, Plotly, django-q2) only serve the trained
 
 ---
 
-## 6. Files
+## 7. Files
 
 ### Inputs
 
@@ -390,7 +485,7 @@ The web app's libraries (Django, HTMX, Plotly, django-q2) only serve the trained
 | `configs/data.yaml`                           | by hand        | splits, forecast-date schedule, weather scenarios, GDD settings                   |
 | `configs/processor.yaml`                      | by hand        | quality limits and objective used by the harvest rule and the val score           |
 
-`data/` and `runs/` are gitignored: regenerate the data with `agro synth` and `agro prepare` (§8).
+`data/` and `runs/` are gitignored: regenerate the data with `agro synth` and `agro prepare` (§9).
 
 ### Code
 
@@ -420,13 +515,13 @@ The web app's libraries (Django, HTMX, Plotly, django-q2) only serve the trained
 | File                            | Content                                                                                                                                  |
 | ------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
 | `runs/train/<name>/model.pt`    | the best checkpoint: weights, config, normalizer, the fitted B3, val regret and margin, history.**A pickle:** only load ones you created |
-| `runs/train/<name>/history.csv` | one row per epoch (columns in §8)                                                                                                       |
+| `runs/train/<name>/history.csv` | one row per epoch (columns in §9)                                                                                                       |
 | `runs/train/<name>/train.log`   | the same lines as printed during training                                                                                                |
 | `models/<name>/`                | the export:`weights.pt`, `model_config.json`, `normalizer.json`, `b3.json`, `decision.json` (MODEL.md, Appendix C)                       |
 
 ---
 
-## 7. Data techniques
+## 8. Data techniques
 
 ### Synthetic data with independent random streams
 
@@ -462,7 +557,7 @@ Each plot-season has a forecast every 14 days, from a fixed day after bloom (120
 - **Lab samples** are inputs only once their results are available (sample day plus lab delay).
 - **Weather** is observed through the day before the forecast date, then filled from a scenario.
 
-Every example records the latest weather and sample dates it read (`audit_weather_until`, `audit_samples_until`), and the tests check them (§9).
+Every example records the latest weather and sample dates it read (`audit_weather_until`, `audit_samples_until`), and the tests check them (§10).
 
 ### Weather scenarios as augmentation
 
@@ -495,7 +590,7 @@ Each plot-season has a different number of samples. `collate_issues` pads sample
 
 ---
 
-## 8. Running it
+## 9. Running it
 
 **Setup and data:**
 
@@ -549,7 +644,7 @@ MODEL_UPDATE.md §7.3 shows how to build the settings JSON from the backtest's `
 
 ---
 
-## 9. Tests that guard training
+## 10. Tests that guard training
 
 `.venv/bin/pytest -q` runs them all (about 4 minutes); CI runs them on every push.
 
@@ -564,7 +659,7 @@ MODEL_UPDATE.md §7.3 shows how to build the settings JSON from the backtest's `
 
 ---
 
-## 10. Reproducibility and caveats
+## 11. Reproducibility and caveats
 
 - **Seeded everywhere:** `torch.manual_seed`, the `DataLoader` shuffle generator, per-example NumPy generators seeded by `(seed, epoch, index)`, and the val subsample. The simulator uses named streams from `configs/synth.yaml`'s seed (42).
 - **GPU results differ slightly from CPU** because of floating-point order; MPS runs are not bit-for-bit repeatable across machines.
