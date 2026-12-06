@@ -13,12 +13,12 @@ This page explains how the harvest model **`hybrid_v1`** is trained: the techniq
 `hybrid_v1` is trained in two stages, on the train split only:
 
 1. **B3, a parametric curve model,** is fitted by classical statistical estimation, not by a neural network. Its curves are fitted with nonlinear least squares from **SciPy** (`scipy.optimize.least_squares`); **scikit-learn** supplies only one ridge regression, for B3's prior. B3 gives each variety's maturation curves and, for any forecast date, an estimate of six plot parameters θ. §2 explains how it works.
-2. **A PyTorch network learns bounded corrections to B3.** For each forecast date, the network reads what was known that day and outputs two things: small changes to B3's six plot parameters θ, and small day-by-day adjustments to the curves. B3's formulas, written in PyTorch, turn the corrected parameters into curves, and the loss compares those curves with the season's lab samples. Gradients flow back through B3's formulas into the network, and only the network's weights change; B3 stays fixed. The output layers start at zero, so before training the model is exactly B3. This is **supervised deep learning used for residual learning on top of a knowledge-based model**, often called hybrid or grey-box modeling. §6.1 explains how it works.
+2. **A PyTorch network learns bounded corrections to B3.** For each forecast date, the network reads what was known that day and outputs two things: small changes to B3's six plot parameters θ, and small day-by-day adjustments to the curves. B3's formulas, written in PyTorch, turn the corrected parameters into curves, and the loss compares those curves with the season's lab samples. Gradients flow back through B3's formulas into the network, and only the network's weights change; B3 stays fixed. The output layers start at zero, so before training the model is exactly B3. This is **supervised deep learning used for residual learning on top of a knowledge-based model**, often called hybrid or grey-box modeling. §3.1 explains how it works.
 
 Checkpoints are chosen by **harvest regret on the val split**, not by the training loss.
 
 - **Harvest regret** is the share of juice per hectare lost by harvesting on the model's recommended day instead of the best possible day. Both days are judged on the simulator's true, noise-free curves. For example, if the best day would give 10,000 kg of juice per hectare and the recommended day gives 9,200 kg, the regret is 8%. A recommended day that breaks one of the processor's quality limits counts as a total loss (100% regret), because the load would be rejected. The score of a checkpoint is the mean regret over every val forecast date that has a feasible best day.
-- **The val split** holds the 2020 seasons of cohort A and cohort B farms (§5). The network never trains on them, so the score shows how the model does on a season it hasn't seen, and on cohort B, on farms it hasn't seen.
+- **The val split** holds the 2020 seasons of cohort A and cohort B farms (§6). The network never trains on them, so the score shows how the model does on a season it hasn't seen, and on cohort B, on farms it hasn't seen.
 - **Why not the training loss:** the loss measures how well the curves fit the lab samples, but what matters is the harvest date picked from those curves. A small curve error near the day the sugar-to-acid ratio crosses its limit can move the date a lot, while a larger error far from harvest may not move it at all. Selecting on regret scores the decision directly.
 
 After training, the decision settings are tuned on val and the model is exported to a folder with no Python pickles.
@@ -89,7 +89,7 @@ B3 provides the curves; the PyTorch network only adjusts them. For every forecas
 | B3's curve formulas in PyTorch | not learned: a fixed layer | PyTorch | — | no |
 | Network weights (Δθ and daily residuals) | gradient descent with backpropagation (AdamW) | PyTorch | every training step | **yes: the only part that is trained** |
 
-The network's output layers start at zero, so Δθ = 0 and the residuals are 0 before training: the untrained hybrid is exactly B3. Training can only move it away from B3 within the bounds, and only where that lowers the loss. §6.1 explains the network in detail.
+The network's output layers start at zero, so Δθ = 0 and the residuals are 0 before training: the untrained hybrid is exactly B3. Training can only move it away from B3 within the bounds, and only where that lowers the loss. §3.1 explains the network in detail.
 
 ### What B3 is
 
@@ -138,7 +138,7 @@ That is **20 parameters per variety** (140 for the 7 varieties) plus **6 per plo
 
 with Levenberg–Marquardt (`least_squares(method="lm")`). The first sum pulls θ toward the plot's own measurements; the second pulls it toward what plots with similar features usually look like. Early in the season, with few samples, the prior dominates; as samples arrive, the plot's own data takes over. With no samples at all, θ is the prior mean.
 
-It also returns θ's **covariance** from the Laplace approximation, `pinv(JᵀJ)` (J is the Jacobian of the residuals at the optimum). The expected-value rule draws θ from it (§6.5).
+It also returns θ's **covariance** from the Laplace approximation, `pinv(JᵀJ)` (J is the Jacobian of the residuals at the optimum). The expected-value rule draws θ from it (§3.5).
 
 These estimates depend on the plot and the forecast date but not on the weather scenario, so `B3Augment` caches them: each one is computed once and reused across epochs.
 
@@ -207,7 +207,134 @@ Everything below is **untried**. Each row is a candidate with a reason to expect
 
 ---
 
-## 3. Tools and libraries
+## 3. Model training techniques
+
+### 3.1 Stage 2: the network that corrects B3
+
+Code: `src/pytorch_agro/models/hybrid.py` (`HybridNet`), built on the backbone in `src/pytorch_agro/models/maturation_net.py`, trained by `src/pytorch_agro/train.py`.
+
+#### Why learn corrections instead of curves
+
+B3 is already a good model, but it has blind spots:
+- its curves depend on weather only through accumulated heat (GDD). Water stress, hot days and heavy rain don't enter them,
+- its plot features act only through a linear prior (the ridge regression),
+- early in the season, θ is estimated from very few noisy samples.
+
+A network trained to predict the curves from scratch would have to rediscover the shape of maturation from about 5,000 noisy seasons, and it did worse than B3 (14.3% against 8.6% val regret, MODEL.md §1). The hybrid instead **keeps B3 and learns only what B3 gets wrong**. Starting from a strong model and learning the difference is called *residual learning*. It needs much less data, because the network only has to learn small adjustments.
+
+#### What the network is
+
+**Backbone** (`models/maturation_net.py`, shared with the stand-alone MaturationNet):
+
+| Part | Technique |
+|---|---|
+| Static encoder | learned embeddings (8 dimensions) for the 4 categories, concatenated with values and masks, then a 2-layer MLP |
+| Sample encoder | DeepSets: an MLP on each available sample, then mean and max pooling over samples and log(1 + count). The result doesn't depend on sample order |
+| Weather encoder | a causal temporal convolutional network (TCN): 8 residual blocks, kernel 3, dilations 1 to 128 (receptive field 511 days). Inputs are left-padded, so day d only sees days up to d. LayerNorm is applied per day, because normalizing over time would break causality |
+| Fusion | FiLM: the static and sample context produce a scale γ and shift β applied to every day's weather features |
+| Decoder | an MLP at every day, with sine/cosine time features (8 frequencies) and the sample context |
+| Activations and regularization | GELU, dropout 0.1, weight decay 1e-4 |
+
+The backbone reads the same raw inputs B3 uses (plot features, lab samples available at the forecast date) plus all 16 daily weather channels. It does **not** receive B3's estimate θ_B3 as an input: B3 enters only at the output, where the corrections are applied.
+
+#### How the corrections are applied
+
+Two output heads sit on the backbone:
+
+- **θ correction** (`theta_head`, one per forecast date): Δθ = 2 × (B3 prior SD) × tanh(head). tanh keeps each value between −1 and 1, so each parameter can move at most ±2 prior SDs from B3's estimate. The plot is then described by **θ_B3 + Δθ**.
+- **Daily residuals** (the decoder, one set per day): tanh-bounded adjustments to weight (×exp(±0.02)), juice (±0.01), Brix (±0.2) and acidity (×exp(±0.03)), and a log-variance per measurement and day for the loss.
+
+The curves are then built in three steps:
+
+```
+1. B3's formulas (in PyTorch) at θ_B3 + Δθ, on the scenario GDD   →  corrected B3 curves
+2. + the bounded daily residuals                                    →  final weight, juice, Brix, acidity
+3. retention: B3's hazard curve with the corrected drop parameter   →  starts at 1, can only fall
+```
+
+- **Differentiable B3:** `b3_curves_torch` re-implements B3's NumPy formulas in PyTorch, so the whole chain from network weights to curves can be differentiated. A test checks that both versions give the same curves.
+- **B3 stays frozen:** B3's variety parameters and θ_B3 arrive in each batch as fixed numbers (added by `B3Augment`). They are not PyTorch parameters, so training never changes them. Only the network's weights (about 160,000 values) are learned.
+- **Zero initialization:** the weights and biases of `theta_head` and of the decoder's last layer start at zero, so Δθ = 0 and every residual is 0. The untrained model reproduces B3 to float precision, and training moves it away from B3 only where the data supports it.
+
+#### One training step
+
+1. **Build a batch** of 64 examples. Each is one train plot-season at one random forecast date, with only what was known that day, plus B3's θ_B3 and variety parameters for that date (§6, §2).
+2. **Forward pass:** the backbone encodes the inputs; the heads output Δθ, the daily residuals and the log-variances; the curves are built as above for all 481 days of the season.
+3. **Loss** (§3.2): the curves are compared with **every lab sample of the season**, including those taken after the forecast date. A correction penalty is added, so a correction must reduce the error by more than it costs.
+4. **Backward pass:** PyTorch's autograd computes the gradient of the loss with respect to every network weight. It flows through the residuals and through B3's formulas into Δθ, then into the heads and the backbone.
+5. **Update:** gradients are clipped to norm 1.0 and AdamW updates the weights (§3.3).
+
+About 84 such steps make one epoch (5,347 seasons / 64). Every two epochs the model is scored on val, and the best one is kept (§3.4).
+
+#### What kind of machine learning this is
+
+The network is **supervised deep learning**, trained by mini-batch gradient descent with backpropagation. Several more specific ideas are combined:
+
+| Idea | Where it appears |
+|---|---|
+| **Hybrid (grey-box) modeling:** a model built from domain knowledge combined with a neural network. Also called physics-informed or theory-guided machine learning | B3's formulas are a fixed layer inside the network |
+| **Residual learning:** learn the difference from a strong starting model instead of the whole answer | the network outputs Δθ and residuals, not curves; zero initialization starts from B3 |
+| **Differentiable programming:** a hand-written model made differentiable so gradients can pass through it | `b3_curves_torch` |
+| **Probabilistic (heteroscedastic) regression:** the network predicts a variance as well as a value, and is trained by Gaussian maximum likelihood | the log-variance outputs and the NLL loss |
+| **Regularization toward a prior model:** penalizing distance from B3, much like a Bayesian prior centered on B3 | the correction penalty and the tanh bounds |
+| **Sequence and set models:** a causal temporal convolutional network for the daily weather, DeepSets for the varying number of lab samples, FiLM to combine them | the backbone |
+| **Multi-task learning:** one network predicts several related curves at once | weight, juice, Brix, acidity and retention share the backbone |
+| **Selection on the decision, not the loss:** the checkpoint is chosen by harvest regret on val | §3.4 |
+
+It is **not** reinforcement learning or unsupervised learning: every training signal is a measured lab value compared with a predicted curve.
+
+#### Results
+
+The corrections lowered val regret from 8.64% (B3) to 7.51% (MODEL.md §1). They also made every curve at least as accurate as B3's: for example, the error in weight fell from 3.7 g to 3.0 g and in Brix from 0.25 to 0.21 (MODEL.md, Appendix B).
+
+### 3.2 The loss (`compute_loss`)
+
+| Term | Technique | Weight in `hybrid_v1` |
+|---|---|---|
+| Quality | heteroscedastic Gaussian negative log-likelihood of every weight, juice, Brix and acidity sample of the season, in standardized units. The network predicts a log-variance per target and per day (clamped to [−8, 4]), so it can say where it is unsure | 1 |
+| Fruit counts | Gaussian NLL of log(count / first count of the season) against the same ratio of predicted retention, with a learned noise scale. Ratios cancel the unknown absolute crop load | `lambda_count` 1.0 |
+| Harvest date | a soft, differentiable version of the harvest rule: a softmax over days of log juice per ha plus log-sigmoid quality limits, at temperature 0.02, gives an expected harvest day, compared with the oracle's day by a Huber loss (δ = 7 days) | `lambda_date` **0** (0.2 in `model.yaml`; 0 was slightly better in early tests) |
+| Smoothness | mean squared second difference of the juice, Brix and log-acidity curves | `lambda_smooth` 0.01 |
+| Correction penalty | mean of squared pre-scaling corrections (tanh outputs of both heads), which keeps the model near B3 unless the data supports a change | `lambda_correction` 1.0 |
+
+The total loss is negative because the NLL terms include the log-variance.
+
+**What made the penalty and bounds necessary:** without them, the hybrid made B3 *worse* on a small 30-farm dataset (MODEL.md §3).
+
+### 3.3 Optimization
+
+| Setting | Value | Where |
+|---|---|---|
+| Optimizer | AdamW, learning rate **0.0005** (overridden from 0.002), weight decay 1e-4 | `train.py`, `--set learning_rate=0.0005` |
+| Schedule | `CosineAnnealingLR` over `max_epochs` (40), stepped once per epoch | `train.py` |
+| Batch size | 64, shuffled with a seeded generator | `configs/model.yaml` |
+| Gradient clipping | global norm 1.0 (`clip_grad_norm_`) | `configs/model.yaml` |
+| Examples per epoch | **one random forecast date per train plot-season** (5,347), drawn again each epoch | `IssueDataset(mode="random_issue")` |
+| Data loading | single process (`DataLoader` default) | `train.py` |
+
+**Sampling one forecast date per season each epoch** keeps every season equally weighted, whatever its number of forecast dates, and over the epochs shows the model each season at many stages. The draw uses a generator seeded from `(seed, epoch, index)`, so a run is reproducible.
+
+### 3.4 Checkpoint selection and early stopping
+
+- **Score:** every `eval_every` (2) epochs, the model predicts curves for every val forecast date (climatology weather), `tune_margin` tries ratio safety margins from 0 to 3 in steps of 0.25, and the lowest **mean regret** is the epoch's score. `--full-val` uses all 11,806 val forecast dates; without it, a seeded 300-plot-season subsample is used.
+- **Epoch 0 is B3:** before the first update, the hybrid is scored as it stands, which is exactly B3. A run can therefore never return a model worse than B3 on val.
+- **Best state kept:** a deep copy of the weights is kept whenever val regret improves by more than 1e-4.
+- **Early stopping:** training stops after `patience` (4) val checks without improvement, and the best weights are restored.
+- **Why regret and not loss:** the training loss kept falling after the best epoch (MODEL.md §1). The goal is a better harvest decision, so the checkpoint is chosen on the decision metric.
+
+For `hybrid_v1`: epoch 0 (B3) scored 8.64%, epoch 18 scored 7.51% and was kept, and training stopped at epoch 26.
+
+### 3.5 After training
+
+These steps don't change the weights. They tune how the curves become a date, on val only:
+
+1. **Safety margin:** already tuned at each val check (§3.4). The best checkpoint's margin, +0.75 on the sugar-to-acid ratio limit for `hybrid_v1`, is saved with it and exported as `safety_margin`.
+2. **Expected-value rule** (`agro backtest --uncertainty`, `uncertainty.py`): `HybridSampler` draws 50 curve sets per forecast date (10 analog weather years × 5 draws of θ from the Laplace covariance). A grid search picks the decision spread and ratio margin with the lowest regret (0.5 and +0.5), and separately the interval spread whose P10–P90 coverage is closest to 80% (2.0).
+3. **Export** (`agro export --decision ...`): weights saved as a tensor-only state dict, which loads with `torch.load(..., weights_only=True)`; everything else, including the fitted B3, as JSON. The export records provenance (checkpoint, git commit, training data, processor limits). Loading it gives the same curves as the checkpoint, to within 1e-6.
+
+---
+
+## 4. Tools and libraries
 
 All dependencies are declared in [pyproject.toml](pyproject.toml). Python 3.11 or later is required; the project uses 3.12.
 
@@ -232,7 +359,7 @@ The web app's libraries (Django, HTMX, Plotly, django-q2) only serve the trained
 
 ---
 
-## 4. Files
+## 5. Files
 
 ### Inputs
 
@@ -282,7 +409,7 @@ The web app's libraries (Django, HTMX, Plotly, django-q2) only serve the trained
 
 ---
 
-## 5. Data techniques
+## 6. Data techniques
 
 ### Synthetic data with independent random streams
 
@@ -330,7 +457,7 @@ For the days after the forecast date, the model never sees the real weather. `da
 ### Labels
 
 - **The lab samples of the whole season,** including those after the forecast date, are the training targets. They are passed separately from the inputs and never enter the network's input tensors.
-- **The oracle's best day** `t_star_day` is computed by `agro prepare` from the hidden curves. It exists for an optional loss term, which `hybrid_v1` doesn't use (`lambda_date=0`, §6.2).
+- **The oracle's best day** `t_star_day` is computed by `agro prepare` from the hidden curves. It exists for an optional loss term, which `hybrid_v1` doesn't use (`lambda_date=0`, §3.2).
 
 ### Normalization
 
@@ -346,133 +473,6 @@ Missing values become 0 after scaling, and a separate mask tells the network whi
 ### Batching
 
 Each plot-season has a different number of samples. `collate_issues` pads samples and targets to the longest in the batch and adds validity masks (`sample_valid`, `target_valid`, `target_mask`), so padding never enters the encoder or the loss. Fixed-size inputs (static features, the 481 × 16 daily channels, B3's parameters) are stacked directly.
-
----
-
-## 6. Model training techniques
-
-### 6.1 Stage 2: the network that corrects B3
-
-Code: `src/pytorch_agro/models/hybrid.py` (`HybridNet`), built on the backbone in `src/pytorch_agro/models/maturation_net.py`, trained by `src/pytorch_agro/train.py`.
-
-#### Why learn corrections instead of curves
-
-B3 is already a good model, but it has blind spots:
-- its curves depend on weather only through accumulated heat (GDD). Water stress, hot days and heavy rain don't enter them,
-- its plot features act only through a linear prior (the ridge regression),
-- early in the season, θ is estimated from very few noisy samples.
-
-A network trained to predict the curves from scratch would have to rediscover the shape of maturation from about 5,000 noisy seasons, and it did worse than B3 (14.3% against 8.6% val regret, MODEL.md §1). The hybrid instead **keeps B3 and learns only what B3 gets wrong**. Starting from a strong model and learning the difference is called *residual learning*. It needs much less data, because the network only has to learn small adjustments.
-
-#### What the network is
-
-**Backbone** (`models/maturation_net.py`, shared with the stand-alone MaturationNet):
-
-| Part | Technique |
-|---|---|
-| Static encoder | learned embeddings (8 dimensions) for the 4 categories, concatenated with values and masks, then a 2-layer MLP |
-| Sample encoder | DeepSets: an MLP on each available sample, then mean and max pooling over samples and log(1 + count). The result doesn't depend on sample order |
-| Weather encoder | a causal temporal convolutional network (TCN): 8 residual blocks, kernel 3, dilations 1 to 128 (receptive field 511 days). Inputs are left-padded, so day d only sees days up to d. LayerNorm is applied per day, because normalizing over time would break causality |
-| Fusion | FiLM: the static and sample context produce a scale γ and shift β applied to every day's weather features |
-| Decoder | an MLP at every day, with sine/cosine time features (8 frequencies) and the sample context |
-| Activations and regularization | GELU, dropout 0.1, weight decay 1e-4 |
-
-The backbone reads the same raw inputs B3 uses (plot features, lab samples available at the forecast date) plus all 16 daily weather channels. It does **not** receive B3's estimate θ_B3 as an input: B3 enters only at the output, where the corrections are applied.
-
-#### How the corrections are applied
-
-Two output heads sit on the backbone:
-
-- **θ correction** (`theta_head`, one per forecast date): Δθ = 2 × (B3 prior SD) × tanh(head). tanh keeps each value between −1 and 1, so each parameter can move at most ±2 prior SDs from B3's estimate. The plot is then described by **θ_B3 + Δθ**.
-- **Daily residuals** (the decoder, one set per day): tanh-bounded adjustments to weight (×exp(±0.02)), juice (±0.01), Brix (±0.2) and acidity (×exp(±0.03)), and a log-variance per measurement and day for the loss.
-
-The curves are then built in three steps:
-
-```
-1. B3's formulas (in PyTorch) at θ_B3 + Δθ, on the scenario GDD   →  corrected B3 curves
-2. + the bounded daily residuals                                    →  final weight, juice, Brix, acidity
-3. retention: B3's hazard curve with the corrected drop parameter   →  starts at 1, can only fall
-```
-
-- **Differentiable B3:** `b3_curves_torch` re-implements B3's NumPy formulas in PyTorch, so the whole chain from network weights to curves can be differentiated. A test checks that both versions give the same curves.
-- **B3 stays frozen:** B3's variety parameters and θ_B3 arrive in each batch as fixed numbers (added by `B3Augment`). They are not PyTorch parameters, so training never changes them. Only the network's weights (about 160,000 values) are learned.
-- **Zero initialization:** the weights and biases of `theta_head` and of the decoder's last layer start at zero, so Δθ = 0 and every residual is 0. The untrained model reproduces B3 to float precision, and training moves it away from B3 only where the data supports it.
-
-#### One training step
-
-1. **Build a batch** of 64 examples. Each is one train plot-season at one random forecast date, with only what was known that day, plus B3's θ_B3 and variety parameters for that date (§5, §2).
-2. **Forward pass:** the backbone encodes the inputs; the heads output Δθ, the daily residuals and the log-variances; the curves are built as above for all 481 days of the season.
-3. **Loss** (§6.2): the curves are compared with **every lab sample of the season**, including those taken after the forecast date. A correction penalty is added, so a correction must reduce the error by more than it costs.
-4. **Backward pass:** PyTorch's autograd computes the gradient of the loss with respect to every network weight. It flows through the residuals and through B3's formulas into Δθ, then into the heads and the backbone.
-5. **Update:** gradients are clipped to norm 1.0 and AdamW updates the weights (§6.3).
-
-About 84 such steps make one epoch (5,347 seasons / 64). Every two epochs the model is scored on val, and the best one is kept (§6.4).
-
-#### What kind of machine learning this is
-
-The network is **supervised deep learning**, trained by mini-batch gradient descent with backpropagation. Several more specific ideas are combined:
-
-| Idea | Where it appears |
-|---|---|
-| **Hybrid (grey-box) modeling:** a model built from domain knowledge combined with a neural network. Also called physics-informed or theory-guided machine learning | B3's formulas are a fixed layer inside the network |
-| **Residual learning:** learn the difference from a strong starting model instead of the whole answer | the network outputs Δθ and residuals, not curves; zero initialization starts from B3 |
-| **Differentiable programming:** a hand-written model made differentiable so gradients can pass through it | `b3_curves_torch` |
-| **Probabilistic (heteroscedastic) regression:** the network predicts a variance as well as a value, and is trained by Gaussian maximum likelihood | the log-variance outputs and the NLL loss |
-| **Regularization toward a prior model:** penalizing distance from B3, much like a Bayesian prior centered on B3 | the correction penalty and the tanh bounds |
-| **Sequence and set models:** a causal temporal convolutional network for the daily weather, DeepSets for the varying number of lab samples, FiLM to combine them | the backbone |
-| **Multi-task learning:** one network predicts several related curves at once | weight, juice, Brix, acidity and retention share the backbone |
-| **Selection on the decision, not the loss:** the checkpoint is chosen by harvest regret on val | §6.4 |
-
-It is **not** reinforcement learning or unsupervised learning: every training signal is a measured lab value compared with a predicted curve.
-
-#### Results
-
-The corrections lowered val regret from 8.64% (B3) to 7.51% (MODEL.md §1). They also made every curve at least as accurate as B3's: for example, the error in weight fell from 3.7 g to 3.0 g and in Brix from 0.25 to 0.21 (MODEL.md, Appendix B).
-
-### 6.2 The loss (`compute_loss`)
-
-| Term | Technique | Weight in `hybrid_v1` |
-|---|---|---|
-| Quality | heteroscedastic Gaussian negative log-likelihood of every weight, juice, Brix and acidity sample of the season, in standardized units. The network predicts a log-variance per target and per day (clamped to [−8, 4]), so it can say where it is unsure | 1 |
-| Fruit counts | Gaussian NLL of log(count / first count of the season) against the same ratio of predicted retention, with a learned noise scale. Ratios cancel the unknown absolute crop load | `lambda_count` 1.0 |
-| Harvest date | a soft, differentiable version of the harvest rule: a softmax over days of log juice per ha plus log-sigmoid quality limits, at temperature 0.02, gives an expected harvest day, compared with the oracle's day by a Huber loss (δ = 7 days) | `lambda_date` **0** (0.2 in `model.yaml`; 0 was slightly better in early tests) |
-| Smoothness | mean squared second difference of the juice, Brix and log-acidity curves | `lambda_smooth` 0.01 |
-| Correction penalty | mean of squared pre-scaling corrections (tanh outputs of both heads), which keeps the model near B3 unless the data supports a change | `lambda_correction` 1.0 |
-
-The total loss is negative because the NLL terms include the log-variance.
-
-**What made the penalty and bounds necessary:** without them, the hybrid made B3 *worse* on a small 30-farm dataset (MODEL.md §3).
-
-### 6.3 Optimization
-
-| Setting | Value | Where |
-|---|---|---|
-| Optimizer | AdamW, learning rate **0.0005** (overridden from 0.002), weight decay 1e-4 | `train.py`, `--set learning_rate=0.0005` |
-| Schedule | `CosineAnnealingLR` over `max_epochs` (40), stepped once per epoch | `train.py` |
-| Batch size | 64, shuffled with a seeded generator | `configs/model.yaml` |
-| Gradient clipping | global norm 1.0 (`clip_grad_norm_`) | `configs/model.yaml` |
-| Examples per epoch | **one random forecast date per train plot-season** (5,347), drawn again each epoch | `IssueDataset(mode="random_issue")` |
-| Data loading | single process (`DataLoader` default) | `train.py` |
-
-**Sampling one forecast date per season each epoch** keeps every season equally weighted, whatever its number of forecast dates, and over the epochs shows the model each season at many stages. The draw uses a generator seeded from `(seed, epoch, index)`, so a run is reproducible.
-
-### 6.4 Checkpoint selection and early stopping
-
-- **Score:** every `eval_every` (2) epochs, the model predicts curves for every val forecast date (climatology weather), `tune_margin` tries ratio safety margins from 0 to 3 in steps of 0.25, and the lowest **mean regret** is the epoch's score. `--full-val` uses all 11,806 val forecast dates; without it, a seeded 300-plot-season subsample is used.
-- **Epoch 0 is B3:** before the first update, the hybrid is scored as it stands, which is exactly B3. A run can therefore never return a model worse than B3 on val.
-- **Best state kept:** a deep copy of the weights is kept whenever val regret improves by more than 1e-4.
-- **Early stopping:** training stops after `patience` (4) val checks without improvement, and the best weights are restored.
-- **Why regret and not loss:** the training loss kept falling after the best epoch (MODEL.md §1). The goal is a better harvest decision, so the checkpoint is chosen on the decision metric.
-
-For `hybrid_v1`: epoch 0 (B3) scored 8.64%, epoch 18 scored 7.51% and was kept, and training stopped at epoch 26.
-
-### 6.5 After training
-
-These steps don't change the weights. They tune how the curves become a date, on val only:
-
-1. **Safety margin:** already tuned at each val check (§6.4). The best checkpoint's margin, +0.75 on the sugar-to-acid ratio limit for `hybrid_v1`, is saved with it and exported as `safety_margin`.
-2. **Expected-value rule** (`agro backtest --uncertainty`, `uncertainty.py`): `HybridSampler` draws 50 curve sets per forecast date (10 analog weather years × 5 draws of θ from the Laplace covariance). A grid search picks the decision spread and ratio margin with the lowest regret (0.5 and +0.5), and separately the interval spread whose P10–P90 coverage is closest to 80% (2.0).
-3. **Export** (`agro export --decision ...`): weights saved as a tensor-only state dict, which loads with `torch.load(..., weights_only=True)`; everything else, including the fitted B3, as JSON. The export records provenance (checkpoint, git commit, training data, processor limits). Loading it gives the same curves as the checkpoint, to within 1e-6.
 
 ---
 
