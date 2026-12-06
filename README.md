@@ -60,6 +60,15 @@ This scores the method on every issue date of the split and writes `REPORT.md`, 
 - **`--tune-margin`:** picks each method's safety margin on val.
 - **Reference methods:** `oracle_curves` and `oracle_shift_<days>` read the hidden truth. They exist only to check the scoring.
 
+## Training the model
+
+```bash
+.venv/bin/agro train --data data/synthetic/v0.2/reference --out runs/train/hybrid_v1 --kind hybrid --full-val \
+    --device mps --set learning_rate=0.0005 --set lambda_date=0.0
+```
+
+[TRAINING.md](TRAINING.md) explains the techniques, files, tools and libraries used to train `hybrid_v1`. [MODEL.md](MODEL.md) describes the model and how it compares with the baselines.
+
 ## Web app (local)
 
 A Django app for browsing the synthetic test data and running forecasts with `models/hybrid_v1`. [WEBAPP.md](WEBAPP.md) describes every page and API endpoint and how to run it. So far it has the overview page, plot-season browsing (list with filters and a farm map; detail with sample and weather charts), and forecasts: pick a forecast date on a plot-season and see `hybrid_v1`'s predicted curves and recommended harvest date, next to the simulator's truth (true best day and regret), with editable processor limits and an expected-value mode that adds an 80% range for the best harvest day. The farm simulation (`/farms/`) picks a farm and a "today" date and forecasts every season of the farm that has bloomed by then, using only the data known that day: a harvest calendar, each plot's recommended date and 80% range, lab results and heat so far, and recent weather (also as JSON at `GET /api/farms/<farm_id>/forecast?date=YYYY-MM-DD`). Batch runs (`/runs/`) score a whole test split in the background, with CSV export, and a JSON API serves forecasts and runs (`POST /api/forecast`, `POST /api/runs`, `GET /api/runs/<id>`). The first forecast after the server starts takes about 20 s while the model and data load.
