@@ -2,6 +2,103 @@
 
 This page covers every Parquet file the project produces: where it lives, what's in it, and how it feeds model training and evaluation. All data is **synthetic**. It comes from the agronomic simulator in `src/pytorch_agro/synth/`; the design is in `plans/ARCH.md` §3.
 
+## How the synthetic data is generated
+
+There is no real orchard data in this project yet. Instead, `agro synth` runs a **rule-based simulator** of orange orchards in the São Paulo citrus belt and the Triângulo Mineiro. It builds 300 farms with their own daily weather from 1998 to 2026, then follows each plot through the crop years 2010–2024: when it blooms, how its fruit matures day by day, and what a farm's lab would have measured along the way.
+
+The simulator is not a machine-learning model. Every step is an explicit formula with random variation, and every setting is in `configs/synth.yaml`. Because the simulator also keeps the **true, noise-free answer** for every season, methods can be scored exactly. Real orchards don't offer that.
+
+### The pipeline
+
+`src/pytorch_agro/synth/generate.py` runs these steps in order. A full dataset takes about 30 seconds.
+
+```
+ 1. farms        sites.py       region, location, altitude, soil; hidden greening level
+ 2. plots        sites.py       variety, rootstock, planting year, density, irrigation, nitrogen plan
+ 3. weather      weather.py     one daily series per farm, 1998–2026
+ 4. plot-seasons sites.py       each crop year: tree age, nitrogen, leaf N, greening, crop load
+ 5. bloom        phenology.py   bloom date from the first rains after the dry winter
+ 6. true curves  maturation.py  noise-free daily weight, juice, Brix, acidity, retention
+ 7. observations observe.py     lab samples, fruit counts and field measurements, with noise and dates
+ 8. answers      generate.py    best harvest day (shared harvest rule), cohorts and splits
+                                        │
+                                        ▼
+    plots · weather · samples  (what a farm could know)        truth · curves  (hidden answers)
+```
+
+### Step by step
+
+**1. Farms** (`make_farms`). Each of the 300 farms gets a region, drawn by share: Norte, Noroeste, Centro, Sul, Sudoeste and Triângulo Mineiro. Within its region's box it gets a latitude, longitude and altitude. It also gets a soil analysis whose values are correlated as in real soils: sandier soils have less clay and organic matter, CEC rises with clay, and soil N rises with organic matter. Hidden farm values set how much greening (HLB) the farm starts with, how fast it spreads and how well the farm removes infected trees.
+
+**2. Plots** (`make_plots`). Each farm has 2 to 6 plots. Each plot draws:
+- a variety (Hamlin, Westin, Rubi, Pera, Valencia, Natal, Folha Murcha) and a rootstock (Rangpur, Swingle, Sunki, Cleopatra), by their shares;
+- a planting year from 1990 to 2016, with denser planting in later years;
+- drip irrigation, at the region's irrigated share;
+- a nitrogen plan and a CVC incidence. CVC is recorded as a feature but doesn't affect the fruit in this simulator.
+
+**3. Weather** (`generate_weather`). One continuous daily series per farm:
+
+| Variable | How it's made |
+|---|---|
+| temperature | a yearly cycle that is cooler further south and higher up, with a regional offset, plus a random shift for each year and day-to-day anomalies (an autoregressive process). 60% of the anomalies' variance is shared by the farms of a region |
+| rain | wet and dry days from a two-state Markov chain (a wet day makes the next one more likely to be wet), correlated within a region; amounts from a gamma distribution. Monthly totals follow a wet summer and a dry May–September, scaled by region and by a random factor for each year |
+| Tmax, Tmin | the mean ± half the daily range, which is wider in the dry season and narrower on wet days |
+| humidity, solar radiation, ET0 | derived from the season, wet days and the daily range: radiation from the FAO-56 extraterrestrial radiation, ET0 by Hargreaves |
+
+The years before 2010 exist only as history for the weather scenarios the models use (see weather.parquet below).
+
+**4. Plot-seasons** (`make_plot_seasons`). Each plot is followed year by year, keeping only years when the trees are 3 to 25 years old. Each year:
+- the nitrogen applied varies around the plot's plan, and leaf N follows from the nitrogen applied and the soil N;
+- greening grows along a logistic curve, at the farm's spread rate minus what tree removal takes out;
+- the crop load (fruit set per tree) depends on the variety, rootstock, tree age and greening, times random variation for the year. A heavy year tends to be followed by a light one (alternate bearing).
+
+**5. Bloom** (`phenology.py`). Citrus in this region blooms after the first good rain ends the dry winter. For each farm and year, the trigger is the first time 3-day rain exceeds 20 mm after at least 45 dry days in the previous 60, searching from July 15. Bloom follows 21 days later. If no such rain comes, a weaker rule or a September 30 default applies. Each plot then shifts by up to ±7 days, and irrigated plots bloom up to 10 days earlier.
+
+**6. True maturation curves** (`simulate_curves`). For every plot-season and every day from bloom to day 480:
+- **Heat:** growing degree-days, GDD = max(0, min(Tmean, 36 °C) − 12 °C), accumulated since bloom. Maturation runs on heat, not on the calendar. Each variety and rootstock needs a set GDD total M to mature (for example, about 3,550 for Pera).
+- **Water stress:** a daily soil-water balance (rain in, crop evapotranspiration out, capacity set by clay, irrigated plots topped up). It counts the share of fruit-growth days with dry soil; drought-tolerant rootstocks feel it less.
+- **Five curves:**
+
+| Curve | Shape over GDD | What changes it |
+|---|---|---|
+| fruit weight | S-curve up to a maximum | maximum size lowered by nitrogen away from the optimum, water stress, a heavy crop and greening; young trees bear larger fruit. In the `late_weight_loss` variant, fruit also dries out after maturity |
+| juice fraction | rises, levels off, then slowly declines after maturity | peak lowered by water stress and greening |
+| Brix | rises to a ceiling | ceiling set by variety and rootstock, lowered by excess nitrogen and greening; rain in the previous week dilutes it (by up to 0.6 °Bx) |
+| acidity | falls toward a floor | floor raised by greening |
+| retention (fruit still on the tree) | starts at 1 and falls | a daily drop rate that rises sharply after maturity and is multiplied by greening, plus extra drop on very hot days (Tmax > 35 °C) and, once mature, on days of heavy rain (> 40 mm) |
+
+These curves are stored in `curves.parquet` and never shown to the models.
+
+**7. Observations** (`observe.py`). What a farm would actually measure:
+- **Lab samples:** every 14 ± 3 days from bloom + 110, 160 or 210 days (early, mid, late varieties); 10% of visits are skipped. Each sample reads the true curves that day plus measurement noise: weight ±5%, juice ±0.02, Brix ±0.3, acidity ±0.05. Results arrive 2 to 5 days later (`available_from`).
+- **Fruit counts:** 5 marked trees start with a random number of fruits around the crop load. At each date each fruit survives with the probability given by the retention curve. Dropped fruit is found under the tree 90% of the time, and counts have ±3% error.
+- **Missing values:** 3% of sample values are removed at random.
+- **Field measurements with their dates:** leaf N (sampled February 15, results 7–14 days later, with noise), the greening and CVC survey (May 15), the crop-load estimate (bloom + 90 days, ±10%) and the bloom date itself (confirmed 21 days after bloom).
+
+Sampling and survey schedules depend only on bloom and variety group, never on when the fruit actually matures, so the timing of the data can't give the answer away.
+
+**8. Answers and splits** (`generate.py`). The shared harvest rule is applied to the true curves to record each season's best harvest day in `truth.parquet`, with the true values before measurement noise. Farms are assigned to cohorts and plot-seasons to train, val and test splits (`data/splits.py`, `configs/data.yaml`). `agro prepare` later adds the best day for every forecast date (issues.parquet).
+
+### Observable versus hidden
+
+The simulator keeps a strict line between what a farm could know and what only the simulator knows:
+
+| Observable (model inputs) | Hidden (scoring only) |
+|---|---|
+| plots.parquet: noisy measurements with the date each becomes known | truth.parquet: true leaf N, greening and crop load, maturity GDD, water stress, best day |
+| weather.parquet | curves.parquet: noise-free daily curves |
+| samples.parquet: noisy, dated, with gaps | internal drivers such as greening spread rates, which are never written |
+
+### Reproducibility and variants
+
+- **Seeded:** the seed in `configs/synth.yaml` (42) fixes the whole dataset. Each part of the simulator draws from its own named random stream (`synth/rng.py`), so changing one rule doesn't change the random draws of another.
+- **Variants:** `configs/synth.yaml` lists overrides that change one rule at a time, keeping the same farms, plots, weather and splits. The variants are listed in the next section, and MODEL.md, Appendix B describes what each one changes. They test whether a method still works when the rules it learned from change.
+- **Record:** each dataset folder holds `config_resolved.yaml`, the exact settings used, and a `DATA_CARD.md` with counts and summaries.
+
+### Limits
+
+The rules are simplified agronomy, chosen to produce realistic ranges and relationships, not fitted to measured orchards. Results on this data compare methods under known assumptions; they don't measure performance on real farms. In particular, B3's curve formulas are close to the simulator's own (MODEL.md §6). Greening is the only disease that affects the fruit; pests and management events such as pruning are not simulated.
+
 ## Where the files live
 
 ```
